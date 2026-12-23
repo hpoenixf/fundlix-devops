@@ -4,6 +4,25 @@ Keep its existing Issue router, authorized host poll, single claim and original-
 
 The notifier checks the original Issue and the bound host result under its existing policy, then calls `receipt.send_receipt(issue, marker, body, notifier_id, api)` on the same Issue. Its comment is a notification, not independent evidence of acceptance. For an npm tool the existing consumer can invoke [the inactive-slot check](../artifacts/adapters/npm-tool/README.md); only the package is qualified, no live service is activated. The local fixture in `host/test_receiver_queue.py` exercises these three existing pieces with a local Git repository, an actual offline npm install and an in-memory Issue API. It neither reaches GitHub nor qualifies a real server.
 
+## Existing non-root receiver: install or roll back its inactive module set
+
+Use `native_slots.NativeSlots` **only** when the enrolled consumer already owns a private directory, its existing lock serializes all writers, and it can independently inspect the idle target. The installed profile supplies the exact module filenames and two local callbacks: `inspect_files(files)` checks compatibility **without executing the module**, and `verify_idle()` checks that the actual service is idle and bound to this selector. Both return None on success and raise on rejection; other return values are refused. Never derive these functions, the directory, or the accepted predecessor from a request. For a root-only or unbound target, stop; this library does not enroll a user or change service permissions.
+
+Under the original native claim and lock, after authenticating and authorizing that exact request:
+
+```python
+slots = NativeSlots(installed.private_slot_directory, installed.module_names,
+                    installed.inspect_files, installed.verify_idle)
+result = slots.switch("upgrade", expected_current=ledger.selected, previous=ledger.previous,
+                      target=approved.module_digest, files=verified_packet.files)
+# For a separately authorized rollback, use the original ledger, not a request-supplied digest:
+# result = slots.switch("rollback", expected_current=ledger.selected, previous=ledger.previous)
+```
+
+This is the original receiver's atomic install/select/read-back algorithm for **small UTF-8 module bundles**, not an arbitrary binary/npm or database installer. The digest is SHA-256 of the same sorted compact ASCII-escaped JSON filename→text map used by the native issuer (not the archive digest). Installation writes and fsyncs an inactive sibling, never executes it, then rechecks the bytes. Switching atomically replaces `current`. If verification then fails, it reselects and rechecks the old slot: `PREVIOUS_SLOT_RESTORED` is still a failed upgrade; `RESTORE_UNCONFIRMED` means reconcile the original claim, not retry. A successful `upgraded` or `restored` confirms selection **while idle** only, not service activation, acceptance, production release or Eval enrollment. Keep existing authorization, issue notification, lock, crash reconciliation and receipt publication unchanged.
+
+Run `python3 -B -m unittest discover -s host -p 'test_native_slots.py' -v` as a normal Linux user. It uses real file writes, atomic rename and read-back, an injected idle observation, and no network, models, cloud host or paid private CI.
+
 ## Optional local supervision example (`once.py`)
 
 The sections below describe the standalone local example for testing a supervisor and its rollback behavior. They are not the integration instructions for an existing receiver; do not enroll a second authority, start a second claimant or run this example against an active target.
