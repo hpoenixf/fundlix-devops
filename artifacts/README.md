@@ -4,14 +4,14 @@ This small dependency-free Node.js component compares the **bytes that will be i
 
 ## Try it
 
-Run with Node.js 24 or later (tested on 24). No installation, account, API key or cloud service is required for the tests:
+Run with Node.js 24 or later (tested on 24). No installation, account, API key or cloud service is required for the tests. Run these commands from the repository root:
 
-    node --test artifact.test.mjs
+    node --test artifacts/artifact.test.mjs
 
 In your existing retrieval step, save the metadata and archive for one exact release. The first command takes GitHub Release JSON and a GNU-format checksum manifest; the second takes the npm registry JSON for **one version**, not the whole package history. Supply the expected tag/filename or package/version yourself rather than inferring them from a fetched file.
 
-    node cli.mjs github-release release.json SHA256SUMS v1.2.0 example-linux.tar.gz ./example-linux.tar.gz
-    node cli.mjs npm version.json @example/tool 1.2.0 ./example-tool.tgz
+    node artifacts/cli.mjs github-release release.json SHA256SUMS v1.2.0 example-linux.tar.gz ./example-linux.tar.gz
+    node artifacts/cli.mjs npm version.json @example/tool 1.2.0 ./example-tool.tgz
 
 For GitHub, a unique named file and checksum entry must agree; asset size and the provider's asset digests, if present, are cross-checked. For npm, the exact package name and version must match and sha512 SRI is required. npm unpackedSize is not the compressed archive's length. Both forms return a common SHA-256 of the actual archive bytes and retain the original digest for comparison.
 
