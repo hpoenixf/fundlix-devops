@@ -175,11 +175,12 @@ class HostTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = Path(shutil.which('node')).resolve()
-        if source.stat().st_uid in (0,os.geteuid()):
+        info = source.stat()
+        if info.st_uid in (0, os.geteuid()) and not (info.st_mode & 0o022):
             cls.runtime = source
             return
-        # Immutable provisioned runtimes in container namespaces may appear as nobody;
-        # the fixture makes one private owned copy and never relaxes operator policy.
+        # Shared tool caches can be group-writable; container runtimes can have a mapped owner.
+        # Use a private owned copy instead of changing the cache or relaxing operator policy.
         folder = tempfile.TemporaryDirectory(prefix='fixture-runtime-',dir=HERE)
         cls.addClassCleanup(folder.cleanup)
         cls.runtime = Path(folder.name) / 'node'
