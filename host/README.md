@@ -105,3 +105,14 @@ python3 -I -B host/native_stage_receipt.py \
 Exit **0**: both Web and Worker report the pinned version and archive, and this native record says Stage was accepted. **3**: the pair matches, but Stage acceptance is explicitly pending; do not promote. **2**: missing, malformed, mixed or differently registered evidence; obtain a readback for the original request, not a second deployment. All four comparison values must come from the existing authorized registration, never from the document being checked. Never post the source document. The original notifier may send the redacted, bound projection subject to existing visibility rules.
 
 This checks the consistency of existing evidence. It does not establish who produced it, authenticate its age, read a current health endpoint, or authorize production. Use the target's existing protected producer and freshness policy. Other project adapters with the same version/archive identity format can call `observed_release(expected, actual, configured_roles)` for their own required roles. That check alone is never functional acceptance.
+
+### Project specific files from an approved artifact
+
+After the controller authenticates the **entire** compressed archive against its approved source,
+an offline adapter can call `native_archive.project_members(archive_bytes, pins)` to obtain only the
+independently pinned regular files it needs. Keys are literal archive names (including any package
+prefix); values are SHA-256 from the reviewed source tree, not from the input tarball. The function
+does not unpack to disk, execute code, select a version, accept a network location or return a
+deployment receipt. Missing/changed/repeated selected members and oversized archives fail as a unit.
+Use the target's existing slot/ownership and guarded selection path separately; never run this to
+establish source authorization. Tests use only the Python standard library.
