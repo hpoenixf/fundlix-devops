@@ -37,4 +37,4 @@ jobs:
       - name: Verify managed target executor with isolated processes
         run: |
           python3 -c 'import os, pathlib, shutil; s=pathlib.Path(shutil.which("node")).resolve().stat(); print(f"runtimeMode={s.st_mode & 0o777:o} ownerAllowed={s.st_uid in (0, os.geteuid())} directUseAllowed={s.st_uid in (0, os.geteuid()) and not (s.st_mode & 0o022)}")'
-          python3 -B -m unittest discover -s host -p test_once.py -v
+          python3 -B -m unittest discover -s host -p 'test_*.py' -v
