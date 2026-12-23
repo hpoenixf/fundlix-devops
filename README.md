@@ -4,9 +4,9 @@
 
 Give an AI agent your repository, an authorized deployment target, and an acceptance goal. It should be able to reproduce a documented delivery process instead of improvising commands from chat history.
 
-> Early development: the offline local deployment demonstration and the managed local execution bridge are executable. A real server integration is not yet qualified; do not use this prototype for production deployments.
+> The public receiver components have been exercised together with a local Git queue, an offline npm install and an in-memory Issue API. This is not a live host qualification.
 
-## Try the local workflow
+## Optional: try the local example
 
 Requires Python 3.12+ and Node.js 22.14+ on a POSIX host. No keys, cloud account, dependencies to install, paid models, or real server are needed for the synthetic demo.
 
@@ -30,13 +30,15 @@ The delivery engine is independent of the project being delivered. A project-spe
 
 ## For AI agents
 
-Read [SKILL.md](SKILL.md) before configuring a project. Gather the three inputs (`source`, `target`, `acceptance`); validate them locally; run the synthetic demo; then establish a real, authorized adapter and verify a staging deployment. Never claim that a passing dry run means a server or production release is healthy.
+Use [SKILL.md](SKILL.md) to identify the authorized source, target and acceptance goal. For an existing target, start with its real request and receiver, not the demo.
 
 ## Connect an authorized host
 
-The [managed host bridge](host/README.md) provides a single `initialize / apply / status / observe` interface around the target administrator’s existing protected service manager. It verifies bytes and exact predecessor identity, dispatches each original intent once, and accepts only separately observed checks. Test the interface on a disposable staging target first. No real systemd deployment is demonstrated yet.
+Keep the operator’s existing Issue router, single claimant and notifier. The router records one authorized request and exits. The server [fetches the queued packet](host/README.md), checks authorization and claims it using the existing deployment process. It sends the observed result back to the original Issue. A queue record or comment is not evidence that a service changed.
 
-For an npm CLI, [qualify an inactive slot](artifacts/adapters/npm-tool/REHEARSAL.md) without activating it. This is intentionally a separate state from a completed deployment.
+For a self-contained npm CLI, the claimant may [qualify the verified package in an inactive slot](artifacts/adapters/npm-tool/README.md). Record the artifact digest and observed checks. Do not switch the active service or report a production release.
+
+The optional `host/once.py` and `demo/smoke.py` examples exercise local supervision and rollback in isolation. They are not prerequisites, additional host services, or a second claimant for an existing target.
 
 ## Keep CI cost and operational overhead small
 
@@ -48,6 +50,6 @@ For an npm CLI, [qualify an inactive slot](artifacts/adapters/npm-tool/REHEARSAL
 
 ## Roadmap
 
-See [the first milestone](https://github.com/hpoenixf/fundlix-devops/issues/1). First establish repeatable offline behavior and a real staging adapter; then extend with reusable GitHub triggers and additional application types. The aim is a small continuous-delivery engine, not a replacement for GitHub Actions or a general-purpose cloud platform.
+See [the first milestone](https://github.com/hpoenixf/fundlix-devops/issues/1). First establish repeatable offline behavior and a real staging adapter; then extend the same route only where a real target needs it. The aim is a small continuous-delivery engine, not a replacement for GitHub Actions or a general-purpose cloud platform.
 
 MIT licensed.

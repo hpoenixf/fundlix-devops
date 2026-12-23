@@ -1,14 +1,14 @@
-# Managed host: one authorized operation at a time
-
-The `managed-exec` bridge installs and activates through a **target administrator's existing local service management helper**. The bridge itself only validates artifacts, claims one request, invokes a fixed helper, verifies its observations and records the result. It does not provide a remote listener, generic archive executor, `sudo` rules, SSH access, shell command input or production credentials. Deploying a public repository does not authorize it to modify a target. The included test uses a local supervisor fixture with actual process starts/stops, not a live systemd or hosted environment.
-
-## Already have a pull-based receiver?
+# Integrating an existing pull-based receiver
 
 Keep its existing Issue router, authorized host poll, single claim and original-Issue notification. **Do not add a second `apply` or another timer.** The existing receiver can import `receiver_queue.fetch_request(repository, full_queue_ref, inbox_directory, clean_git_environment)` to relay the regular Git blob `request.json` byte-for-byte and atomically replace the existing private inbox file. It takes only the installed operator binding and the already restricted Git environment, never fields from the Issue. A pull is *not* a claim or an authorization: the original consumer must still verify and deduplicate the packet before doing work.
 
 The notifier checks the original Issue and the bound host result under its existing policy, then calls `receipt.send_receipt(issue, marker, body, notifier_id, api)` on the same Issue. Its comment is a notification, not independent evidence of acceptance. For an npm tool the existing consumer can invoke [the inactive-slot check](../artifacts/adapters/npm-tool/README.md); only the package is qualified, no live service is activated. The local fixture in `host/test_receiver_queue.py` exercises these three existing pieces with a local Git repository, an actual offline npm install and an in-memory Issue API. It neither reaches GitHub nor qualifies a real server.
 
-## One-time operator setup (explicit authorization)
+## Optional local supervision example (`once.py`)
+
+The sections below describe the standalone local example for testing a supervisor and its rollback behavior. They are not the integration instructions for an existing receiver; do not enroll a second authority, start a second claimant or run this example against an active target.
+
+### Fixture setup
 
 1. Install this trusted checkout on the target host (`host/`, `protocol/`, `artifacts/` together). Reuse the service's **already authorized** local execution identity and approved supervision interface. Scope one private config and scoped grants/state/assets directories to that account (directories 0700, protected JSON/input files 0600 or stricter). Use canonical absolute paths. No shared runner workspace or repository with write-only manifests counts as authority.
 2. Choose the existing local administrator-controlled helper or a narrow wrapper around an already authorized manager (for example the target-specific maintained systemd unit / deployment command). Record its exact bytes SHA256; bridge verifies and runs an isolated executable snapshot with no CLI arguments. The helper uses existing native service management/credential injection on this host. It must use its installed target policy and persistent runtime record, not infer a path, user, executable, service unit, or command from the request. No public Issue or runtime YAML can name commands, servers, URLs or credentials. If none is already authorized, stop until the target administrator enrolls one; the program cannot install it or grant privileges.
@@ -35,7 +35,7 @@ The runtime path is the canonical executable, owned by the operator or root and 
 
 4. From the repository root, `python3 -I -B host/once.py --config /path/to/private-target.json initialize`. Only after the bound helper verifies the currently active, previously accepted exact artifact does this initialize the local ledger. It issues one `inspect`, zero service writes, and does **not** initialize a different existing state or migrate an older ledger. A missing baseline needs an explicitly authorized bootstrap on the actual host, not a fabricated health receipt. Running this command in an unauthenticated context does not supply that authorization.
 
-## An operation and a separate readback
+### Example operation and separate readback
 
 The protected issuer (target administrator or current authorized control plane) writes `<grant-id>.json` to the enrolled grants directory. It contains exactly `schema: "managed-local-grant@1"`, the matching `grantId`, one [`deploy-target@1`-bound intent](../protocol/PROTOCOL.md), and `bundle: { file, sourceDigest, byteLength }`. `file` is one basename in the owned assets directory, `sourceDigest` and `byteLength` come from trusted native provenance, and the intent contains the canonical deployable SHA256/revision/repository ID, strict operation, stable original event, target manifest, current generation and short validity window. Resolve the approved source/run/asset before creating the grant; data under plausible filenames is not trusted provenance. An ordinary GitHub Issue, unsigned downloaded manifest, arbitrary URI or user data file is never such a grant. The exact verified snapshot of the package is the only install input.
 
