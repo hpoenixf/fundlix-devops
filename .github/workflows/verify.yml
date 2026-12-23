@@ -34,3 +34,7 @@ jobs:
         run: |
           python3 -B -m unittest -v test_smoke.py
           python3 -I -B smoke.py --config examples/synthetic.json
+      - name: Verify managed target executor with isolated processes
+        run: |
+          python3 -c 'import os, pathlib, shutil; s=pathlib.Path(shutil.which("node")).resolve().stat(); print(f"runtimeMode={s.st_mode & 0o777:o} ownerAllowed={s.st_uid in (0, os.geteuid())} directUseAllowed={s.st_uid in (0, os.geteuid()) and not (s.st_mode & 0o022)}")'
+          python3 -B -m unittest discover -s host -p test_once.py -v
