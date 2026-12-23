@@ -38,6 +38,8 @@ Keep the operator’s existing Issue router, single claimant and notifier. The r
 
 For a self-contained npm CLI, the claimant may [qualify the verified package in an inactive slot](artifacts/adapters/npm-tool/README.md). Record the artifact digest and observed checks. Do not switch the active service or report a production release.
 
+For an already authorized public static Web target, the claimant can [install a verified HTML page in an inactive slot, select it and independently observe its HTTP bytes](artifacts/adapters/static-web/README.md). Reuse the existing Web server and original receiver/receipt path; no new application daemon is needed. The static adapter does not decide authorization or run a private application.
+
 The optional `host/once.py` and `demo/smoke.py` examples exercise local supervision and rollback in isolation. They are not prerequisites, additional host services, or a second claimant for an existing target.
 
 ## Keep CI cost and operational overhead small
