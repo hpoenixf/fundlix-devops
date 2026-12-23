@@ -1,0 +1,21 @@
+{
+  "schema": "fundlix-devops-config@1",
+  "source": {
+    "repository": "example/sample-app",
+    "kind": "fixture-pair",
+    "selector": "installed-pair",
+    "asset": "fixture.tgz"
+  },
+  "target": {
+    "bindingRef": "local-fixture",
+    "environment": "isolated",
+    "adapter": "local-data-fixture"
+  },
+  "acceptance": {
+    "checks": {
+      "liveness": "fixture-ready",
+      "functional-readback": "fixture-calculation"
+    },
+    "timeoutSeconds": 10
+  }
+}

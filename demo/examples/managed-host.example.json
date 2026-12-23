@@ -1,0 +1,21 @@
+{
+  "schema": "fundlix-devops-config@1",
+  "source": {
+    "repository": "example/sample-app",
+    "kind": "github-release",
+    "selector": "v1.2.3",
+    "asset": "app-linux-x64.tar.gz"
+  },
+  "target": {
+    "bindingRef": "example-staging",
+    "environment": "staging",
+    "adapter": "managed-host"
+  },
+  "acceptance": {
+    "checks": {
+      "liveness": "readiness-check",
+      "functional-readback": "same-release-answer"
+    },
+    "timeoutSeconds": 30
+  }
+}
