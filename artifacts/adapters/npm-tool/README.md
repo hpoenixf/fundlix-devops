@@ -19,10 +19,10 @@ Keep the profile in the trusted configuration, separate from the issue or reques
       "expect": {"schema": "example-report@1", "totals.failed": 0}
     }
 
-These names stand for your package; for an executable no-key example, run the test below. The adapter accepts exactly five positional arguments. VERSION_JSON contains the registry record for one version (name, version, dist.integrity); ARCHIVE is the compressed file obtained by your trusted transport. APPROVED_SHA256 is a 64-character lower-case hex digest bound to the request by the controller.
+These names stand for your package; for an executable no-key example, run the test below from the repository root. The adapter accepts exactly five positional arguments. VERSION_JSON contains the registry record for one version (name, version, dist.integrity); ARCHIVE is the compressed file obtained by your trusted transport. APPROVED_SHA256 is a 64-character lower-case hex digest bound to the request by the controller.
 
-    node adapters/npm-tool/check.mjs PROFILE.json VERSION_JSON ARCHIVE.tgz APPROVED_SHA256 NEW_SLOT
-    node --test adapters/npm-tool/check.test.mjs
+    node artifacts/adapters/npm-tool/check.mjs PROFILE.json VERSION_JSON ARCHIVE.tgz APPROVED_SHA256 NEW_SLOT
+    node --test artifacts/adapters/npm-tool/check.test.mjs
 
 The tarball is copied while hashing; **only those verified bytes** are passed to npm. The adapter declines dependency graphs, doesn't inherit caller environment credentials, starts npm with a fresh cache and no user configuration, and runs npm install offline with lifecycle scripts disabled. It resolves the declared JS binary inside the resulting package; it does not execute arbitrary shell strings from a deployment issue. Only the pass/fail and number of matched fields enter the receipt. Dotted paths compare scalar facts using exact types.
 
@@ -48,4 +48,4 @@ For each release record the actual repository, workflow/run ID, runner class, ru
 
 ### Hosts that deny writable/executable memory
 
-For an already enrolled non-root **qualification of a fixture-only CLI**, start the same adapter with `node --jitless check.mjs …`. This explicitly keeps V8 JIT off in the npm installer and installed CLI too. It never copies arbitrary `NODE_OPTIONS` or derives flags from the submitted package. Ordinary invocations are unchanged. Expect lower CPU performance and possible incompatibility with tools requiring WebAssembly/JIT; report qualification failure rather than relaxing the host's memory policy. This does not configure a live host, grant access, start the evaluator, or authorize model traffic.
+For an already enrolled non-root **qualification of a fixture-only CLI**, start the same adapter with `node --jitless artifacts/adapters/npm-tool/check.mjs …`. This explicitly keeps V8 JIT off in the npm installer and installed CLI too. It never copies arbitrary `NODE_OPTIONS` or derives flags from the submitted package. Ordinary invocations are unchanged. Expect lower CPU performance and possible incompatibility with tools requiring WebAssembly/JIT; report qualification failure rather than relaxing the host's memory policy. This does not configure a live host, grant access, start the evaluator, or authorize model traffic.
