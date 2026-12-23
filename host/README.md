@@ -2,6 +2,12 @@
 
 The `managed-exec` bridge installs and activates through a **target administrator's existing local service management helper**. The bridge itself only validates artifacts, claims one request, invokes a fixed helper, verifies its observations and records the result. It does not provide a remote listener, generic archive executor, `sudo` rules, SSH access, shell command input or production credentials. Deploying a public repository does not authorize it to modify a target. The included test uses a local supervisor fixture with actual process starts/stops, not a live systemd or hosted environment.
 
+## Already have a pull-based receiver?
+
+Keep its existing Issue router, authorized host poll, single claim and original-Issue notification. **Do not add a second `apply` or another timer.** The existing receiver can import `receiver_queue.fetch_request(repository, full_queue_ref, inbox_directory, clean_git_environment)` to relay the regular Git blob `request.json` byte-for-byte and atomically replace the existing private inbox file. It takes only the installed operator binding and the already restricted Git environment, never fields from the Issue. A pull is *not* a claim or an authorization: the original consumer must still verify and deduplicate the packet before doing work.
+
+The notifier checks the original Issue and the bound host result under its existing policy, then calls `receipt.send_receipt(issue, marker, body, notifier_id, api)` on the same Issue. Its comment is a notification, not independent evidence of acceptance. For an npm tool the existing consumer can invoke [the inactive-slot check](../artifacts/adapters/npm-tool/README.md); only the package is qualified, no live service is activated. The local fixture in `host/test_receiver_queue.py` exercises these three existing pieces with a local Git repository, an actual offline npm install and an in-memory Issue API. It neither reaches GitHub nor qualifies a real server.
+
 ## One-time operator setup (explicit authorization)
 
 1. Install this trusted checkout on the target host (`host/`, `protocol/`, `artifacts/` together). Reuse the service's **already authorized** local execution identity and approved supervision interface. Scope one private config and scoped grants/state/assets directories to that account (directories 0700, protected JSON/input files 0600 or stricter). Use canonical absolute paths. No shared runner workspace or repository with write-only manifests counts as authority.
