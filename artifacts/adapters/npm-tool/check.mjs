@@ -178,6 +178,9 @@ export async function qualify({
   await writeFile(globalConfig, "", { flag: "wx", mode: 0o600 });
   const env = {
     HOME: home,
+    // Only the operator's explicit startup flag may be carried through npm's shebang.
+    // Never inherit caller-supplied NODE_OPTIONS or package/profile flags.
+    ...(process.execArgv.includes("--jitless") ? { NODE_OPTIONS: "--jitless" } : {}),
     PATH: dirname(process.execPath) + ":/usr/bin:/bin",
     LANG: "C",
     LC_ALL: "C",
