@@ -4,7 +4,7 @@
 
 Give an AI agent your repository, an authorized deployment target, and an acceptance goal. It should be able to reproduce a documented delivery process instead of improvising commands from chat history.
 
-> Early development: the offline local deployment demonstration is executable. A live server adapter is not yet qualified; production deployments are not supported by this prototype.
+> Early development: the offline local deployment demonstration and the managed local execution bridge are executable. A real server integration is not yet qualified; do not use this prototype for production deployments.
 
 ## Try the local workflow
 
@@ -31,6 +31,12 @@ The delivery engine is independent of the project being delivered. A project-spe
 ## For AI agents
 
 Read [SKILL.md](SKILL.md) before configuring a project. Gather the three inputs (`source`, `target`, `acceptance`); validate them locally; run the synthetic demo; then establish a real, authorized adapter and verify a staging deployment. Never claim that a passing dry run means a server or production release is healthy.
+
+## Connect an authorized host
+
+The [managed host bridge](host/README.md) provides a single `initialize / apply / status / observe` interface around the target administrator’s existing protected service manager. It verifies bytes and exact predecessor identity, dispatches each original intent once, and accepts only separately observed checks. Test the interface on a disposable staging target first. No real systemd deployment is demonstrated yet.
+
+For an npm CLI, [qualify an inactive slot](artifacts/adapters/npm-tool/REHEARSAL.md) without activating it. This is intentionally a separate state from a completed deployment.
 
 ## Keep CI cost and operational overhead small
 

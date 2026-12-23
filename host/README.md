@@ -1,0 +1,67 @@
+# Managed host: one authorized operation at a time
+
+The `managed-exec` bridge installs and activates through a **target administrator's existing local service management helper**. The bridge itself only validates artifacts, claims one request, invokes a fixed helper, verifies its observations and records the result. It does not provide a remote listener, generic archive executor, `sudo` rules, SSH access, shell command input or production credentials. Deploying a public repository does not authorize it to modify a target. The included test uses a local supervisor fixture with actual process starts/stops, not a live systemd or hosted environment.
+
+## One-time operator setup (explicit authorization)
+
+1. Install this trusted checkout on the target host (`host/`, `protocol/`, `artifacts/` together). Reuse the service's **already authorized** local execution identity and approved supervision interface. Scope one private config and scoped grants/state/assets directories to that account (directories 0700, protected JSON/input files 0600 or stricter). Use canonical absolute paths. No shared runner workspace or repository with write-only manifests counts as authority.
+2. Choose the existing local administrator-controlled helper or a narrow wrapper around an already authorized manager (for example the target-specific maintained systemd unit / deployment command). Record its exact bytes SHA256; bridge verifies and runs an isolated executable snapshot with no CLI arguments. The helper uses existing native service management/credential injection on this host. It must use its installed target policy and persistent runtime record, not infer a path, user, executable, service unit, or command from the request. No public Issue or runtime YAML can name commands, servers, URLs or credentials. If none is already authorized, stop until the target administrator enrolls one; the program cannot install it or grant privileges.
+3. Fill a private config for the target with these fields (placeholders below are not credentials or a shortcut to an authorization):
+
+```json
+{
+  "schema": "managed-local-target@1",
+  "target": {
+    "schema": "deploy-target@1", "target": "service-staging", "environment": "staging",
+    "repositoryId": "forge:approved-repository", "authorityRef": "private-operator",
+    "adapterRef": "managed-exec:<helper-sha256>", "acceptanceChecks": ["liveness", "functional-readback"], "rollback": true
+  },
+  "helper": {"file": "/path/to/admin-managed-exec-helper", "sha256": "<helper-sha256>"},
+  "nodeRuntime": "/path/to/already-installed/node", "helperTimeoutSeconds": 15,
+  "stateDirectory": "/path/to/private-state", "grantsDirectory": "/path/to/private-grants",
+  "assetsDirectory": "/path/to/private-assets",
+  "baseline": {"repositoryId": "forge:approved-repository", "revision": "<exact source revision>",
+    "digest": {"algorithm": "sha256", "value": "<exact installed artifact sha256>"}}
+}
+```
+
+The runtime path is the canonical executable, owned by the operator or root and not group/world writable. The target `adapterRef` pins that same helper digest, so changing helper bytes requires re-registering and reauthorizing the target manifest. Private placement, grants, runtime identity and any required platform protection remain administrator duties. The bridge never sees a raw secret. `PATH` is bounded for the command; helper code uses its own protected local binding for systemd or its existing manager, not relative paths from the temporary executable snapshot.
+
+4. From the repository root, `python3 -I -B host/once.py --config /path/to/private-target.json initialize`. Only after the bound helper verifies the currently active, previously accepted exact artifact does this initialize the local ledger. It issues one `inspect`, zero service writes, and does **not** initialize a different existing state or migrate an older ledger. A missing baseline needs an explicitly authorized bootstrap on the actual host, not a fabricated health receipt. Running this command in an unauthenticated context does not supply that authorization.
+
+## An operation and a separate readback
+
+The protected issuer (target administrator or current authorized control plane) writes `<grant-id>.json` to the enrolled grants directory. It contains exactly `schema: "managed-local-grant@1"`, the matching `grantId`, one [`deploy-target@1`-bound intent](../protocol/PROTOCOL.md), and `bundle: { file, sourceDigest, byteLength }`. `file` is one basename in the owned assets directory, `sourceDigest` and `byteLength` come from trusted native provenance, and the intent contains the canonical deployable SHA256/revision/repository ID, strict operation, stable original event, target manifest, current generation and short validity window. Resolve the approved source/run/asset before creating the grant; data under plausible filenames is not trusted provenance. An ordinary GitHub Issue, unsigned downloaded manifest, arbitrary URI or user data file is never such a grant. The exact verified snapshot of the package is the only install input.
+
+```sh
+python3 -I -B host/once.py --config /path/to/private-target.json apply <grant-id>
+python3 -I -B host/once.py --config /path/to/private-target.json status <request-id>
+python3 -I -B host/once.py --config /path/to/private-target.json observe <request-id>
+```
+
+- `apply` can dispatch exactly one install and one activation only from a first persisted claim. It checks present authorization immediately before both effects. It must see the helper's independently verified exact installation before activation. This call **cannot** mark the new deployment accepted even if its immediate readiness already looks good. A second apply of the exact grant is readback-only and never resubmits.
+- `status` reads only the original SQLite record (`mode=ro`), no helper/CI/server requests and no file writes. `observe` requests `inspect` on the same target/artifact/intent, can append only a verified local observation, and never dispatches an effect. Inspect unavailability keeps the previously known phase and returns `readback: unconfirmed`; late results are used only from a fresh, exact, read-only observer. No acceptance action occurs until all configured checks independently pass for that specific deployment.
+- **Rollback uses `apply` with a distinct explicitly approved `operation: "rollback"` grant**, and exact previous accepted artifact at the current generation. The helper also independently verifies actual expected previous/current artifact and generation before changing its own state. No arbitrary history, automatic recovery, database rollback, retry on timeout, or assumed application-level compatibility. A lost command, nonzero exit or failed receipt after first claim is uncertain, never a retry suggestion. An authorized operator may use an already-approved recovery path only after reviewing the exact original result.
+- Exit `0`: the returned phase was read/verified, potentially only `installed` or `switched`. It means deployment acceptance **only** when `phase=accepted`. Exit `1`: invalid/unavailable input, authority, registered state, or failed pre-dispatch validation; use the reason code, not a forced retry. After observing an effect, a missing result remains under the original claim. Exit `2`: `blocked`, `observe-only`, or unconfirmed readback; no second dispatch. A replay/status with the existing unknown state also exits 2. `attemptedWriteRequests` is the bridge's local effect-command attempt count, not proof that a command took effect.
+
+### Fixed helper contract
+
+The bridge writes bounded JSON to stdin and expects one bounded JSON object on stdout; stderr/raw errors are discarded. All response envelopes echo `{target, manifestDigest, requestId, artifact, generation, challenge}`. Write verbs also echo `expectedActive`. The wire carries no secret, shell arguments, URLs or public Issue contents. The helper is a trusted installed unit, not code supplied by an artifact or independently executed by an agent.
+
+| Verb | Existing host action and bounded reply |
+|---|---|
+| `install` | Check envelope and current `expectedActive` / generation against real host state, recheck the exact snapshot, install side-by-side only into the approved target slot without activation. Reply `managed-helper-ack@1` (`ack: true`) only for accepted request. `assetFile` is a bridge-controlled local immutable snapshot and exists only during that command; store the installed artifacts and any claim metadata securely and recheck bytes on the host. |
+| `activate` | Verify the same operation's prepared installation/current predecessor and perform the configured bounded switch using existing service supervision and locking. Reply `managed-helper-ack@1`, not a readiness or business receipt. Never run an arbitrary script or request-supplied unit name. |
+| `inspect` | No changes to service/remote state. `managed-helper-observation@1` returns actual `installed`, actual `active`, check map (`pass`/`fail`/`pending`) and `terminal` (`none` or `proved-no-continuation` only for trusted evidence of terminal blocked). Require same request/artifact and reject stale receipts. `checks` must come from independent result evidence and be bound to the exact active generation; they are not derived from start status, default booleans or the request. The one initialize inspection uses generation 0 with its own baseline challenge. |
+
+If a child times out the bridge stops its own invocation where feasible, but makes no claim about the real service or downstream effect. The target's helper still owns operational fencing/readback. It must not allow a second side effect simply because a return pipe closed. Protocol/schema/config or native auth changes should be reviewed before enabling existing hosts; this bridge is not a deployment control-plane or protected transport server.
+
+## CI, costs and what was actually tested
+
+Public no-secret regression from repo root:
+
+```sh
+python3 -B -m unittest discover -s host -p test_once.py -v
+```
+
+Use a POSIX runner with Python 3.12 and Node 24; the test requires no package installation, sockets, external network, credentials, provider calls or systemd. It verifies actual filesystem install, separate process control, no second dispatch on a timed-out but applied switch, exact readback and rollback, stale live predecessor, private grant permission, changed bytes and wrong challenge. Public CI should run these alongside the existing protocol and artifact checks on their changed paths. A protected native workflow only registers the exact grant and exits; an existing authorized server claims and returns a redacted asynchronous receipt to the original request. No continuously waiting private runner, newly resident server or dependency on a client computer. No actual savings or production readiness has been measured. Real service units, private admission and credential transport are intentionally not tested here.
