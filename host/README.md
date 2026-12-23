@@ -71,3 +71,18 @@ python3 -B -m unittest discover -s host -p test_once.py -v
 ```
 
 Use a POSIX runner with Python 3.12 and Node 24; the test requires no package installation, sockets, external network, credentials, provider calls or systemd. It verifies actual filesystem install, separate process control, no second dispatch on a timed-out but applied switch, exact readback and rollback, stale live predecessor, private grant permission, changed bytes and wrong challenge. Public CI should run these alongside the existing protocol and artifact checks on their changed paths. A protected native workflow only registers the exact grant and exits; an existing authorized server claims and returns a redacted asynchronous receipt to the original request. No continuously waiting private runner, newly resident server or dependency on a client computer. No actual savings or production readiness has been measured. Real service units, private admission and credential transport are intentionally not tested here.
+
+## Read an existing Stage receipt without deploying
+
+For hosts that already emit `fundlix-stage-trigger@1`, use the original protected readback and the **independently recorded** registration values. This command only reads stdin and prints selected fields; it does not log in, contact the host or post a comment.
+
+```sh
+python3 -I -B host/native_stage_receipt.py \
+  --issue "$STAGE_ISSUE" --tag "$REGISTERED_TAG" \
+  --archive-sha256 "$REGISTERED_ARCHIVE_SHA256" --registry-sha256 "$REGISTRATION_SHA256" \
+  < "$AUTHORIZED_NATIVE_RECEIPT"
+```
+
+Exit **0**: both Web and Worker report the pinned version and archive, and this native record says Stage was accepted. **3**: the pair matches, but Stage acceptance is explicitly pending; do not promote. **2**: missing, malformed, mixed or differently registered evidence; obtain a readback for the original request, not a second deployment. All four comparison values must come from the existing authorized registration, never from the document being checked. Never post the source document. The original notifier may send the redacted, bound projection subject to existing visibility rules.
+
+This checks the consistency of existing evidence. It does not establish who produced it, authenticate its age, read a current health endpoint, or authorize production. Use the target's existing protected producer and freshness policy. Other project adapters with the same version/archive identity format can call `observed_release(expected, actual, configured_roles)` for their own required roles. That check alone is never functional acceptance.
