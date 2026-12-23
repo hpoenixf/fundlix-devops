@@ -9,6 +9,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { qualify } from "./check.mjs";
@@ -34,7 +35,7 @@ async function fixture(t, overrides = {}) {
   );
   await writeFile(
     join(dir, "cli.mjs"),
-    "console.log(JSON.stringify({kind:'demo',result:{ok:true},arg:process.argv[2]}));",
+    "console.log(JSON.stringify({kind:'demo',result:{ok:true},arg:process.argv[2],options:process.env.NODE_OPTIONS??'absent'}));",
   );
   const artifact = join(root, "tool.tgz");
   execFileSync("tar", ["-czf", artifact, "-C", root, "package"]);
@@ -112,4 +113,22 @@ test("no dependency graph, second slot activation, or positive receipt on incorr
   const profile = { ...g.profile, expect: { "result.ok": false } };
   await assert.rejects(qualify({ ...g, profile }), /SMOKE_FIELD_MISMATCH/);
   await missing(join(g.slot, "qualification.json"));
+});
+
+test("only an explicit managed --jitless startup carries that exact mode to the installed CLI", async (t) => {
+  for (const flags of [[], ["--jitless"]]) {
+    const f = await fixture(t);
+    const profile = join(f.root, "profile.json");
+    const metadata = join(f.root, "metadata.json");
+    const expect = { ...f.profile.expect, options: flags.length ? "--jitless" : "absent" };
+    await writeFile(profile, JSON.stringify({ ...f.profile, expect }));
+    await writeFile(metadata, JSON.stringify(f.metadata));
+    const check = fileURLToPath(new URL("./check.mjs", import.meta.url));
+    const result = execFileSync(process.execPath, [...flags, check, profile, metadata,
+      f.artifact, f.approvedDigest, f.slot], {
+      env: { ...process.env, NODE_OPTIONS: "--no-warnings" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    assert.equal(JSON.parse(result).checkCount, 3);
+  }
 });
