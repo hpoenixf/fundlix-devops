@@ -2,6 +2,7 @@
 // Target paths, byte identity, operation, and HTTP URL are controller-owned;
 // no request parsing, web server, privilege change, or deployment authority.
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import {
   chmod, lstat, mkdtemp, open, readlink, readdir, realpath, rename,
   rm, symlink,
@@ -46,6 +47,57 @@ async function syncDirectory(path) {
   try { await fd.sync(); } finally { await fd.close(); }
 }
 
+// All names come from the installed profile, not an archive extraction path.
+const MIME = {html:"text/html", css:"text/css", mjs:"(?:text|application)/javascript"};
+const validName = name => typeof name === "string" &&
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:html|css|mjs)$/.test(name);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const sorted = names => [...names].sort();
+const same = (left,right) => JSON.stringify(left)===JSON.stringify(right);
+
+async function installFiles(root,digest,files) {
+  const names=Object.keys(files);
+  need(validSha(digest) && names.length>0 && names.length<=16 && names.every(validName) &&
+    names.includes("index.html") && names.reduce((n,p)=>n+files[p].length,0)<=MAX_BYTES,
+    "INVALID_BUNDLE");
+  const target = join(root,digest);
+  // Original target lock serializes all writers. Existing slots are read-only.
+  try { await lstat(target); }
+  catch(e) {
+    if (e.code!=="ENOENT") throw e;
+    const pending=await mkdtemp(join(root,".html-"));
+    try {
+      for(const name of names) {
+        const file=await open(join(pending,name),"wx",0o644);
+        try { await file.writeFile(files[name]);await file.chmod(0o644);await file.sync(); }
+        finally { await file.close(); }
+      }
+      await chmod(pending,0o755);
+      await syncDirectory(pending);
+      await rename(pending,target);
+      await syncDirectory(root);
+    } finally { await rm(pending,{recursive:true,force:true}); }
+  }
+}
+
+function siteUrl(url) {
+  const parsed=new URL(url);
+  need(["http:","https:"].includes(parsed.protocol) && !parsed.username &&
+    !parsed.password && !parsed.hash && !parsed.search,"INVALID_READBACK_URL");
+  return parsed;
+}
+
+async function readHttp(url,record,signal) {
+  const mime=MIME[record.name.split(".").at(-1)];
+  const response=await fetch(url,{redirect:"error",cache:"no-store",signal,
+    headers:{"cache-control":"no-cache",accept:"*/*"}});
+  try {
+    need(response.status===200 && new RegExp("^"+mime+"(?:\\s*;|$)","i").test(response.headers.get("content-type")??"") &&
+      response.body,"WEB_RESPONSE_MISMATCH");
+    return await verifyArtifact(response.body,expectation(record.sha256,record.byteLength));
+  } finally { await response.body?.cancel().catch(()=>{}); }
+}
+
 export class StaticWebSlots {
   constructor(root) {
     need(typeof process.getuid === "function" && process.getuid() !== 0,
@@ -82,23 +134,7 @@ export class StaticWebSlots {
     const expected = expectation(digest, byteLength);
     const data = await regular(artifact);
     const verified = await verifyArtifact([data], expected);
-    const target = join(this.root, digest);
-    // The caller holds the existing native target lock. Never overwrite a slot.
-    try {
-      await lstat(target);
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-      const pending = await mkdtemp(join(this.root, ".html-"));
-      try {
-        const file = await open(join(pending, "index.html"), "wx", 0o644);
-        try { await file.writeFile(data); await file.chmod(0o644); await file.sync(); }
-        finally { await file.close(); }
-        await chmod(pending, 0o755); // Dedicated public static document root only.
-        await syncDirectory(pending);
-        await rename(pending, target);
-        await syncDirectory(this.root);
-      } finally { await rm(pending, { recursive: true, force: true }); }
-    }
+    await installFiles(this.root,digest,{"index.html":data});
     const observed = await this.readSlot(digest);
     need(observed.byteLength === verified.byteLength, "INSTALL_READBACK_MISMATCH");
     return observed;
@@ -125,27 +161,83 @@ export class StaticWebSlots {
   }
 
   async observe({ target, url }) {
-    const parsed = new URL(url);
-    need(["http:", "https:"].includes(parsed.protocol) && !parsed.username &&
-      !parsed.password && !parsed.hash && !parsed.search, "INVALID_READBACK_URL");
-    need(await this.current() === target, "SELECTION_DRIFT");
-    const local = await this.readSlot(target);
-    // The installed operator supplies the existing public/authorized endpoint,
-    // never an Issue or artifact. No redirect and no auth headers.
-    const response = await fetch(parsed, {
-      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
-      headers: { "cache-control": "no-cache", accept: "text/html" },
-    });
-    try {
-      need(response.status === 200 &&
-        /^text\/html(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") &&
-        response.body, "WEB_RESPONSE_MISMATCH");
-      // Known local file length bounds response; verification is over decoded
-      // HTML bytes (compression is not a different document).
-      const observed = await verifyArtifact(response.body, expectation(target, local.byteLength));
-      need(await this.current() === target, "SELECTION_DRIFT");
-      return { schema: "static-web-observation@1", current: target,
-        byteLength: observed.byteLength, httpStatus: 200, htmlDigest: observed.digest };
-    } finally { await response.body?.cancel().catch(() => {}); }
+    const parsed=siteUrl(url);
+    need(await this.current()===target,"SELECTION_DRIFT");
+    const local=await this.readSlot(target);
+    const observed=await readHttp(parsed,{name:"index.html",sha256:target,byteLength:local.byteLength},AbortSignal.timeout(5000));
+    need(await this.current()===target,"SELECTION_DRIFT");
+    return {schema:"static-web-observation@1",current:target,byteLength:observed.byteLength,
+      httpStatus:200,htmlDigest:observed.digest};
+  }
+}
+
+// The target profile is explicit at enrollment. A future bundle cannot silently
+// widen its public file set. The digest identifies canonical content, not a ZIP
+// or a mutable server path. No manifest is exposed in the document root.
+function records(profile, files) {
+  need(files && same(sorted(Object.keys(files)),profile),"UNEXPECTED_SLOT_FILES");
+  return profile.map(name=>({byteLength:files[name].length,name,sha256:sha(files[name])}));
+}
+function identity(profile, files) {
+  const manifest=records(profile,files);
+  need(manifest.every(row=>row.byteLength>0&&row.byteLength<=MAX_BYTES) &&
+    manifest.reduce((n,row)=>n+row.byteLength,0)<=MAX_BYTES,"INVALID_BUNDLE");
+  return {manifest,digest:sha(Buffer.from(JSON.stringify(manifest)))};
+}
+
+export class StaticWebBundleSlots extends StaticWebSlots {
+  constructor(root, names) {
+    super(root);
+    need(Array.isArray(names)&&names.length>1&&names.length<=16&&names.every(validName)&&
+      new Set(names).size===names.length&&names.includes("index.html"),"INVALID_STATIC_PROFILE");
+    this.profile=Object.freeze(sorted(names));
+  }
+  async readSlot(digest) {
+    need(validSha(digest),"INVALID_SLOT");
+    await directory(this.root);
+    const slot=join(this.root,digest);
+    await directory(slot);
+    need(same(sorted(await readdir(slot)),this.profile),"UNEXPECTED_SLOT_FILES");
+    const files=Object.fromEntries(await Promise.all(this.profile.map(async name=>
+      [name,await regular(join(slot,name),true)])));
+    const result=identity(this.profile,files);
+    need(result.digest===digest,"ARTIFACT_DIGEST_MISMATCH");
+    return result;
+  }
+  async install({files,manifest,digest}) {
+    await directory(this.root);
+    need(validSha(digest)&&Array.isArray(manifest)&&manifest.length===this.profile.length &&
+      same(sorted(Object.keys(files??{})),this.profile),"INVALID_BUNDLE");
+    // Verify the operator-provided canonical, flat allowlist before any write.
+    need(manifest.every((row,i)=>row&&same(sorted(Object.keys(row)),["byteLength","name","sha256"])&&
+      row.name===this.profile[i]&&validSha(row.sha256)&&Number.isSafeInteger(row.byteLength)&&row.byteLength>0) &&
+      manifest.reduce((n,row)=>n+row.byteLength,0)<=MAX_BYTES &&
+      sha(Buffer.from(JSON.stringify(manifest.map(({byteLength,name,sha256})=>({byteLength,name,sha256})))))===digest,
+      "INVALID_BUNDLE_MANIFEST");
+    const approved=Object.fromEntries(manifest.map(row=>[row.name,row]));
+    const content=Object.fromEntries(await Promise.all(this.profile.map(async name=>{
+      const bytes=await regular(files[name]);
+      const row=approved[name];
+      await verifyArtifact([bytes],expectation(row.sha256,row.byteLength));
+      return [name,bytes];
+    })));
+    need(identity(this.profile,content).digest===digest,"ARTIFACT_DIGEST_MISMATCH");
+    await installFiles(this.root,digest,content);
+    return this.readSlot(digest);
+  }
+  async observe({target,url}) {
+    const parsed=siteUrl(url);
+    need(parsed.pathname.endsWith("/"),"STATIC_ROOT_URL_REQUIRED");
+    need(await this.current()===target,"SELECTION_DRIFT");
+    const local=await this.readSlot(target);
+    const signal=AbortSignal.timeout(10000);
+    for(const row of local.manifest) {
+      const resource=row.name==="index.html"?parsed:new URL(encodeURIComponent(row.name),parsed);
+      await readHttp(resource,row,signal);
+    }
+    need(await this.current()===target,"SELECTION_DRIFT");
+    return {schema:"static-web-bundle-observation@1",current:target,httpStatus:200,
+      manifestDigest:{algorithm:"sha256",value:target},fileCount:local.manifest.length,
+      byteLength:local.manifest.reduce((n,row)=>n+row.byteLength,0)};
   }
 }

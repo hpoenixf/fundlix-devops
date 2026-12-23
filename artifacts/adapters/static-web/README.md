@@ -40,3 +40,11 @@ node --test artifacts/adapters/static-web/slots.test.mjs
 ```
 
 A disposable non-root directory and temporary loopback HTTP fixture exercise real atomic selection, independently read exact HTML bytes, wrong/oversized HTTP responses, stale selection, same-digest reuse, rollback and corrupt files. No cloud/server configuration, keys, models or remote operations. This does not establish the real host's enrollment or reachability.
+
+## A static application with a fixed set of assets
+
+The same slot selector and HTTP readback also support an enrolled **flat asset profile**. For example, Eval's offline workbench uses HTML, CSS and JavaScript modules. Use `StaticWebBundleSlots` from the same module with the installed exact filename list (including `index.html`, at most 16 HTML/CSS/MJS files, total at most 2 MiB). The existing single-page class and its digest remain unchanged.
+
+The controller's trusted resolver independently verifies the source archive, then supplies only that profile's regular local files and a manifest: sorted by ASCII filename, each record has ordered fields `{byteLength,name,sha256}`. Content identity is SHA-256 of the compact UTF-8 JSON array of those records. No payload-supplied URL or extra file is admitted; not even the manifest is placed in the public document root. Supply `install({files: filenameToLocalPath, manifest, digest})`, then the same `select` (expected active digest from the existing ledger). Observe a fixed directory URL ending in `/`: each actual HTTP 200 and body digest/length is checked, and each asset must have its correct HTML, CSS or JavaScript MIME. This catches partial deployment and a login page or proxy fallback served in place of a module. One readback covers the exact active artifact, not a new model run or browser interaction.
+
+Enroll one exact profile for a target; changing its file set/profile or returning to a differently shaped artifact is an explicit compatibility change for the operator/controller, not a silent selector migration. An application that needs a backend or authentication must use its authorized Web service adapter, not place private inputs in this static profile.
