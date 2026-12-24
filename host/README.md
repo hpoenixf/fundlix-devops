@@ -106,6 +106,65 @@ Exit **0**: both Web and Worker report the pinned version and archive, and this 
 
 This checks the consistency of existing evidence. It does not establish who produced it, authenticate its age, read a current health endpoint, or authorize production. Use the target's existing protected producer and freshness policy. Other project adapters with the same version/archive identity format can call `observed_release(expected, actual, configured_roles)` for their own required roles. That check alone is never functional acceptance.
 
+## Read delivery progress without dispatching another request
+
+When deployment, capability checks, a functional evaluation and publication arrive independently,
+a single status label is not enough. A current runtime observation might match while capability
+evidence is stale or acceptance is pending. An unrelated new observation must not erase an
+immutable evaluation already bound to the original artifact.
+
+Use the pure `protocol.readback_progress.delivery_progress(registered_steps, readbacks, now=...)`
+from the existing trusted receipt collector. It reuses the original [artifact identity and request
+binding](../protocol/PROTOCOL.md). No second ledger, executable, collector job or production gate is
+added. The existing source and authorization checks still own any operation.
+
+For one registered source repository/revision, operator configuration supplies an ordered list
+of named steps; each has `name`, exact `requestId`, `manifestDigest`, `artifact`, and
+`maximumAgeSeconds` (positive integer, or `None` only for a durable historical fact).
+Artifact digests may differ (e.g. a deployed archive and separately published package from that
+same source revision). A different source revision is a different report. Use the existing
+canonical source/target registration, not values copied from a returned receipt.
+
+Each already authenticated, bound native observer contributes one exact row keyed by its step name:
+`requestId`, `manifestDigest`, `artifact`, `receiptSha256`, `observedAt` (original observation
+UTC Unix seconds, **not** when this display is read), and `outcome` (pass/fail/pending/unknown).
+The digest identifies the original sanitized receipt; neither the digest nor this row establishes
+its authenticity by itself. Missing is absent or null. The caller must use its existing verified
+observer, reconcile conflicting source receipts and protect read access. No browser or Issue JSON can
+authorize a step. The existing native Stage adapter first verifies the independently registered
+Issue/tag/archive/registry and both roles via `bound_projection`. A matching role pair can provide
+runtime evidence even when `stageAccepted` is false. It is not proof of functional, capability,
+Eval or publication results. The operator must have independently bound that native registration
+to the source revision and generic step; never infer it from a version label.
+
+```python
+from protocol.readback_progress import delivery_progress
+
+# The original collector supplies registered_steps and verified_readbacks.
+# Now is the collector's trusted clock, not the browser's clock.
+progress = delivery_progress(registered_steps, verified_readbacks, now=now_seconds)
+# Reads only; no decision to install, deploy, test, send or publish.
+```
+
+The summary retains each step's pass/fail/pending/unknown/missing/stale/conflict and only
+the exact registered request/revision/artifact digest, known evidence digest, original observation
+time and result. The first unresolved item names a readback or failure to inspect, not an
+instruction to replay. Refresh only the stale independent mutable observation. A historical
+completion (e.g. a verified evaluation) need not expire when Web health is refreshed; an assertion
+of **current** availability still needs an appropriate freshness policy. All-current-and-passing
+is a display summary, never permission or a substitute for the original eligibility checks;
+`authorizesMutation` is always false. Keep the summary private unless its IDs and digests are
+approved for disclosure. Malformed, mixed, future or ambiguous evidence cannot pass.
+
+The existing public test suite runs the original native Stage adapter against synthetic exact
+receipts, then checks separate runtime/acceptance and durable evaluation/publication readbacks;
+it also covers stale capability refresh, mixed source/revision/digest, missing or unknown results,
+and a future timestamp. This is neither actual deployment nor real Eval or npm publication.
+
+```sh
+python3 -B -m unittest discover -s host -p test_readback_progress.py -v
+```
+
 ### Project specific files from an approved artifact
 
 After the controller authenticates the **entire** compressed archive against its approved source,
