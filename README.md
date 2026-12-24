@@ -34,7 +34,7 @@ Use [SKILL.md](SKILL.md) to identify the authorized source, target and acceptanc
 
 ## Connect an authorized host
 
-Keep the operator’s existing Issue router, single claimant and notifier. The router records one authorized request and exits. The server [fetches the queued packet](host/README.md), checks authorization and claims it using the existing deployment process. It sends the observed result back to the original Issue. A queue record or comment is not evidence that a service changed.
+Keep the operator’s existing Issue router, single claimant and notifier. The router records one authorized request and exits. The server [fetches the queued packet](host/README.md), checks authorization and claims it using the existing deployment process. It sends the observed result back to the original Issue. A queue record or comment is not evidence that a service changed. [Summarize the existing independent delivery readbacks](host/README.md#read-delivery-progress-without-dispatching-another-request) to see a missing or stale check without losing a completed evaluation or triggering another request.
 
 For a self-contained npm CLI, the claimant may [qualify the verified package in an inactive slot](artifacts/adapters/npm-tool/README.md). Record the artifact digest and observed checks. Do not switch the active service or report a production release.
 
