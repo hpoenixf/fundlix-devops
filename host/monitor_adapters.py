@@ -50,6 +50,8 @@ def native_stage_readbacks(record, *, binding, steps, source, environment, candi
         need(pair in expected and pair not in positions
              and shape(reg, {"name", "requestId", "manifestDigest", "artifact", "maximumAgeSeconds"})
              and matches(ALIAS, reg["name"]) and reg["name"] not in envelopes
+             and (pair[1] != "observe" or (type(reg["maximumAgeSeconds"]) is int
+                  and reg["maximumAgeSeconds"] > 0))
              and all(reg[k] == binding[k] for k in ("requestId", "manifestDigest", "artifact")), ERROR)
         positions.add(pair)
         # The same observed role receipt may support both exact identity rows.

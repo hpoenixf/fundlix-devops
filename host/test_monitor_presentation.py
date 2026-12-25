@@ -73,7 +73,7 @@ class PresentationTests(unittest.TestCase):
         binding = {"issue": BINDING["issue"], "tag": BINDING["tag"], "archiveSha256": BINDING["archive_sha256"],
                    "registrySha256": BINDING["registry_sha256"], "requestId": "c"*64, "manifestDigest": "e"*64, "artifact": asset}
         steps = [{"registration": {"name": name, **{k: binding[k] for k in ("requestId", "manifestDigest", "artifact")},
-                                    "maximumAgeSeconds": 60}, "source": "native", "component": part, "phase": phase}
+                                    "maximumAgeSeconds": None if phase == "acceptance" else 60}, "source": "native", "component": part, "phase": phase}
                  for name, part, phase in (("web-observed", "web", "observe"), ("worker-observed", "worker", "observe"),
                                             ("stage-accepted", "control", "acceptance"))]
         target = {"application": "fixture-agent", "environment": "stage", "target": "service", "candidateVersion": "2.0.2",
@@ -99,10 +99,11 @@ class PresentationTests(unittest.TestCase):
         done = monitor(snapshot, now=now)
         self.assertEqual(done["targets"][0]["progress"]["steps"][2]["state"], "pass")
         self.assertFalse(done["authorizesMutation"])
-        self.assertEqual(monitor(snapshot, now=now+61)["targets"][0]["progress"]["steps"][0]["state"], "stale")
+        later = monitor(snapshot, now=now+61)["targets"][0]["progress"]["steps"]
+        self.assertEqual([step["state"] for step in later], ["stale", "stale", "pass"])
 
     def test_native_wrong_pair_wrong_registration_and_health_substitution_are_rejected(self):
-        for bad in ("role", "registration", "generic", "phase", "version", "future", "environment"):
+        for bad in ("role", "registration", "generic", "phase", "version", "future", "environment", "immortal-role"):
             with self.subTest(bad=bad):
                 native, binding, target, now = self.stage_setup()
                 version = "2.0.2"
@@ -118,6 +119,8 @@ class PresentationTests(unittest.TestCase):
                     version = "2.0.3"
                 elif bad == "environment":
                     target["environment"] = "production"
+                elif bad == "immortal-role":
+                    target["steps"][0]["registration"]["maximumAgeSeconds"] = None
                 else:
                     now -= 1
                 with self.assertRaises(Block):
