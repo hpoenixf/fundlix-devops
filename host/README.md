@@ -172,9 +172,10 @@ The protected operator can read several applications, targets and log sources fr
 ```sh
 python3 -I -B host/monitor_center.py --input demo/examples/monitor.synthetic.json
 python3 -I -B host/monitor_center.py --input demo/examples/monitor.synthetic.json --json
+python3 -I -B host/monitor_center.py --input demo/examples/monitor.synthetic.json --html > monitor.synthetic.html
 ```
 
-These examples run from the repository root, without keys or network. The file is fictional historical data, with an independently passing package qualification, missing schedule execution, unknown delivery, and a host observation that becomes stale. The displayed clock is real; this is not a current host measurement. The human-readable view and JSON use the same projection. An optional future local UI can render the JSON without adding a second parser or service.
+These examples run from the repository root, without keys or network. The file is fictional historical data, with an independently passing package qualification, missing schedule execution, unknown delivery, and a host observation that becomes stale. The displayed clock is real; this is not a current host measurement. Text, JSON and the static HTML console use the same projection. Open the HTML as a local file; it includes no JavaScript, remote resources, polling or new service. Do not publish an operator snapshot to a public website. Clicking an original Actions link is an explicit navigation under the reader's existing access.
 
 Supply `deploy-monitor-input@1` using an existing, authorized collector, not browser- or Issue-supplied claims. See the complete [synthetic input](../demo/examples/monitor.synthetic.json) for all fields. Its boundaries are:
 
@@ -190,6 +191,28 @@ Supply `deploy-monitor-input@1` using an existing, authorized collector, not bro
 Use generic aliases and only reviewed identifiers; they cannot by themselves prove authorization. The input and output are private operator material by default. The output recognizes only a canonical GitHub Actions reference (repository slug and numeric run ID, no URL parameters) or an opaque existing native reference. The former yields an ordinary GitHub link whose access remains controlled by GitHub; an opaque handle is resolved using the operator's existing authorized source. No free-form URL, raw error, message body, command, log excerpt, local path, account, secret or token belongs in this contract. Do not copy the source files, journal dumps, provider payloads or this protected report into a public repository or website. Invalid input emits a fixed error and never prints its content or path. `sourceTrust` and `authorizesMutation: false` make the boundary explicit; syntactically valid caller JSON is still not authenticated evidence.
 
 Map each source in the already trusted observer. For example, a native workflow's existing structured queued/claimed/running/terminal rows can supply event phase, timestamp and request identity; a verified service observation supplies the exact Web or Worker readback; a scheduler or mail observer supplies its own distinct occurrence/result receipt. A scheduler `no-claim` check cannot prove a scheduled occurrence did not execute; separate anonymous occurrence IDs can correlate model, generation and delivery observations. `relay-accepted` cannot establish mailbox receipt. A workflow's terminal success only attests that operation, not runtime availability, real scheduled execution, or delivery. A generic monitoring adapter may supply independent metadata and coverage without a release binding. Keep unknown outcomes and old accepted receipts, and inspect the original failure/unknown source rather than resubmitting. Existing native readback implementations remain the owners of verification. The monitor does not parse arbitrary log platforms, connect a new platform, infer an actual active version from a conflicting candidate, or replace any existing access controls.
+
+### Reuse two existing native observations
+
+`host.monitor_adapters.native_stage_readbacks` calls the existing `bound_projection` verifier. Its independently supplied `binding` has `issue`, `tag`, `archiveSha256`, `registrySha256`, generic `requestId`, `manifestDigest`, and exact `artifact`. The collector must already have authenticated that native registration and bound it to the generic installation target. Choose the three existing registered steps for the `web/observe`, `worker/observe` and `control/acceptance` components; all must share that exact native request, source, manifest and artifact. This is a Stage adapter only. Do not use its observed role identity as a generic `health`, login, Eval or mail check.
+
+```python
+from host.monitor_adapters import native_stage_readbacks, suite_status_events
+
+# Existing trusted collector supplies the original native record and scope.
+target['readbacks'].update(native_stage_readbacks(
+    native_record, binding=verified_registration, steps=registered_stage_steps,
+    source=registered_source, environment=target['environment'],
+    candidate_version=target['candidateVersion'], now=now_seconds))
+
+# Existing Suite ops status/doctor JSON, selected for this environment.
+# No original log file is parsed by this adapter.
+target['events'].extend(suite_status_events(
+    original_status_json, source=workflow_source,
+    environment=target['environment'], now=now_seconds))
+```
+
+The first adapter returns the two exact observed role identities and independent stage acceptance (which may be pending), using the original sanitized receipt digest and observation time. The second accepts the result of Suite's existing `ops status`/`doctor`, retaining the structured request history as unbound diagnostic events. It deliberately does not correlate the report to a candidate artifact it did not independently verify. Neither connects to a host, runs a provider, consumes raw logs, or changes the existing collector. An invalid original receipt or different environment is rejected; leave an explicit missing/conflict state for the original observer to resolve rather than inventing a result. Other platforms need an operator-authorized adapter to this same bounded projection; none are implicitly connected.
 
 The existing public host-test discovery runs the monitor's offline tests; there is no extra monitor job. For a targeted run:
 
