@@ -165,6 +165,38 @@ and a future timestamp. This is neither actual deployment nor real Eval or npm p
 python3 -B -m unittest discover -s host -p test_readback_progress.py -v
 ```
 
+## Monitor existing receipts and log sources
+
+The protected operator can read several applications, targets and log sources from one local view. The monitor is a **projection**, not a collector, deployment receiver, alerting service or release gate. It uses the exact readback projection above and adds an independent window of sanitized events. Existing collectors keep authentication, credentials, raw log contents and operation-specific acceptance in their original locations. No source is polled or connected by this command.
+
+```sh
+python3 -I -B host/monitor_center.py --input demo/examples/monitor.synthetic.json
+python3 -I -B host/monitor_center.py --input demo/examples/monitor.synthetic.json --json
+```
+
+These examples run from the repository root, without keys or network. The file is fictional historical data, with an independently passing package qualification, missing schedule execution, unknown delivery, and a host observation that becomes stale. The displayed clock is real; this is not a current host measurement. The human-readable view and JSON use the same projection. An optional future local UI can render the JSON without adding a second parser or service.
+
+Supply `deploy-monitor-input@1` using an existing, authorized collector, not browser- or Issue-supplied claims. See the complete [synthetic input](../demo/examples/monitor.synthetic.json) for all fields. Its boundaries are:
+
+| Field | Meaning and owner |
+| --- | --- |
+| `dataKind` | `synthetic` for fictional demonstration or `operator` for operator-provided records; the label is not source authentication. |
+| `window.start/end` | UTC Unix seconds, inclusive, no future end and at most 31 days; events are filtered to this window. Receipt freshness is evaluated at the actual read time, not by a window filter. |
+| `targets[]` | Operator-approved application, environment and target aliases. A group refers to one target manifest scope and one registered source revision. `candidateVersion` is a registered label, not proof of the active version. A role's actual selected artifact is verified by its own existing observer, not this display. |
+| `steps[]` / `readbacks` | Original `delivery_progress` registrations with component, phase and expected source alias; each readback envelope supplies that source and its actual existing observation. A wrong source or identity is `conflict`. Health and acceptance remain independent. A target with no registered steps may display log metadata only, without claiming qualification. |
+| `sources[]` | Locally approved source alias, kind (`workflow`, `host`, `scheduler`, `monitor`, `other`), responsible owner alias, availability, original observed time range (`from`/`through`), and optional stable native reference. `covered` only describes the supplied observation window, not health or absence of failures. Partial, unavailable, unknown and conflicting observations remain visible. |
+| `events[]` | Bounded, sanitized native event identifier, optional anonymous `correlationId`, UTC observation time, component, phase, outcome, optional coarse failure class, source alias, and either an exact registration binding or `null`. Each event ID uniquely identifies the original observation; a correlation ID can instead group several phases of one occurrence, without granting identity or permission. An unbound event is not promoted to the candidate because times, names or versions coincide. Conflicting duplicate IDs or wrong bindings are excluded and counted at that source. Exact repeat observations are displayed once. |
+
+Use generic aliases and only reviewed identifiers; they cannot by themselves prove authorization. The input and output are private operator material by default. The output recognizes only a canonical GitHub Actions reference (repository slug and numeric run ID, no URL parameters) or an opaque existing native reference. The former yields an ordinary GitHub link whose access remains controlled by GitHub; an opaque handle is resolved using the operator's existing authorized source. No free-form URL, raw error, message body, command, log excerpt, local path, account, secret or token belongs in this contract. Do not copy the source files, journal dumps, provider payloads or this protected report into a public repository or website. Invalid input emits a fixed error and never prints its content or path. `sourceTrust` and `authorizesMutation: false` make the boundary explicit; syntactically valid caller JSON is still not authenticated evidence.
+
+Map each source in the already trusted observer. For example, a native workflow's existing structured queued/claimed/running/terminal rows can supply event phase, timestamp and request identity; a verified service observation supplies the exact Web or Worker readback; a scheduler or mail observer supplies its own distinct occurrence/result receipt. A scheduler `no-claim` check cannot prove a scheduled occurrence did not execute; separate anonymous occurrence IDs can correlate model, generation and delivery observations. `relay-accepted` cannot establish mailbox receipt. A workflow's terminal success only attests that operation, not runtime availability, real scheduled execution, or delivery. A generic monitoring adapter may supply independent metadata and coverage without a release binding. Keep unknown outcomes and old accepted receipts, and inspect the original failure/unknown source rather than resubmitting. Existing native readback implementations remain the owners of verification. The monitor does not parse arbitrary log platforms, connect a new platform, infer an actual active version from a conflicting candidate, or replace any existing access controls.
+
+The existing public host-test discovery runs the monitor's offline tests; there is no extra monitor job. For a targeted run:
+
+```sh
+python3 -B -m unittest discover -s host -p test_monitor_center.py -v
+```
+
 ### Project specific files from an approved artifact
 
 After the controller authenticates the **entire** compressed archive against its approved source,
