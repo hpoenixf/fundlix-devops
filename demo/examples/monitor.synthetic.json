@@ -1,0 +1,379 @@
+{
+  "schema": "deploy-monitor-input@1",
+  "dataKind": "synthetic",
+  "window": {
+    "start": 1759999100,
+    "end": 1760000000
+  },
+  "targets": [
+    {
+      "application": "sample-agent",
+      "environment": "stage",
+      "target": "service",
+      "candidateVersion": "1.2.3",
+      "steps": [
+        {
+          "registration": {
+            "name": "verify-artifact",
+            "requestId": "0f11c2cf5991d572ecf5e5df955f654844c3bf4ae008407fa51485ef191c5308",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "maximumAgeSeconds": null
+          },
+          "component": "package",
+          "phase": "verify",
+          "source": "workflow"
+        },
+        {
+          "registration": {
+            "name": "web-health",
+            "requestId": "913c03cfe152aff7d072fc87676b2a56980e2a2a9eb4c7856a69bdeed608efdf",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "maximumAgeSeconds": 60
+          },
+          "component": "web",
+          "phase": "health",
+          "source": "runtime"
+        },
+        {
+          "registration": {
+            "name": "worker-health",
+            "requestId": "b194c3c6174bc5dab97ec4cccf18cab7920943d8b9141c11e3b6c0d61384edae",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "maximumAgeSeconds": 60
+          },
+          "component": "worker",
+          "phase": "health",
+          "source": "runtime"
+        },
+        {
+          "registration": {
+            "name": "schedule-run",
+            "requestId": "4cf5e84b3229391e861039ef3070aac4f850e68638c9f97a8c7e6e3602c6a77d",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "maximumAgeSeconds": 60
+          },
+          "component": "scheduler",
+          "phase": "schedule",
+          "source": "scheduler"
+        },
+        {
+          "registration": {
+            "name": "mail-receipt",
+            "requestId": "576c64cb0035c16b823ce1ffa3360248070c75205fbc8eb742333a3177756446",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "maximumAgeSeconds": 60
+          },
+          "component": "mail",
+          "phase": "delivery",
+          "source": "scheduler"
+        }
+      ],
+      "readbacks": {
+        "verify-artifact": {
+          "source": "workflow",
+          "observation": {
+            "requestId": "0f11c2cf5991d572ecf5e5df955f654844c3bf4ae008407fa51485ef191c5308",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "receiptSha256": "b05ca400b7d39b154be14f3e8b81599aa579f47e00838587249a2a3b3d16ac12",
+            "observedAt": 1759999200,
+            "outcome": "pass"
+          }
+        },
+        "web-health": {
+          "source": "runtime",
+          "observation": {
+            "requestId": "913c03cfe152aff7d072fc87676b2a56980e2a2a9eb4c7856a69bdeed608efdf",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "receiptSha256": "aec70b85f0247063fea993d69d02813d76290f368fab854044193cd753994043",
+            "observedAt": 1759999980,
+            "outcome": "pass"
+          }
+        },
+        "worker-health": {
+          "source": "runtime",
+          "observation": {
+            "requestId": "b194c3c6174bc5dab97ec4cccf18cab7920943d8b9141c11e3b6c0d61384edae",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "receiptSha256": "280479cd5353227d061cdf3e47b281acdf6342dd1fa896683808926d3df986eb",
+            "observedAt": 1759999700,
+            "outcome": "pass"
+          }
+        },
+        "mail-receipt": {
+          "source": "scheduler",
+          "observation": {
+            "requestId": "576c64cb0035c16b823ce1ffa3360248070c75205fbc8eb742333a3177756446",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            },
+            "receiptSha256": "4402b577f69393b10d5fbdad5b7fb47a3bbecf6ec11b06704cfbb19706f26e6d",
+            "observedAt": 1759999985,
+            "outcome": "unknown"
+          }
+        }
+      },
+      "sources": [
+        {
+          "id": "workflow",
+          "kind": "workflow",
+          "owner": "release-controller",
+          "availability": "available",
+          "from": 1759999000,
+          "through": 1760000000,
+          "reference": {
+            "kind": "github-actions",
+            "repository": "example/sample-agent",
+            "runId": "101"
+          }
+        },
+        {
+          "id": "runtime",
+          "kind": "host",
+          "owner": "service-observer",
+          "availability": "available",
+          "from": 1759999000,
+          "through": 1760000000,
+          "reference": {
+            "kind": "opaque",
+            "id": "host-readback-11"
+          }
+        },
+        {
+          "id": "scheduler",
+          "kind": "scheduler",
+          "owner": "schedule-owner",
+          "availability": "partial",
+          "from": 1759999700,
+          "through": 1760000000,
+          "reference": {
+            "kind": "opaque",
+            "id": "schedule-inspection-6"
+          }
+        },
+        {
+          "id": "external-monitor",
+          "kind": "monitor",
+          "owner": "monitor-owner",
+          "availability": "unknown",
+          "from": null,
+          "through": null,
+          "reference": null
+        }
+      ],
+      "events": [
+        {
+          "source": "workflow",
+          "eventId": "install-1",
+          "at": 1759999300,
+          "component": "package",
+          "phase": "verify",
+          "outcome": "pass",
+          "failureClass": null,
+          "binding": {
+            "step": "verify-artifact",
+            "requestId": "0f11c2cf5991d572ecf5e5df955f654844c3bf4ae008407fa51485ef191c5308",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            }
+          },
+          "correlationId": "request-demo-1"
+        },
+        {
+          "source": "runtime",
+          "eventId": "worker-7",
+          "at": 1759999900,
+          "component": "worker",
+          "phase": "health",
+          "outcome": "fail",
+          "failureClass": "runtime",
+          "binding": {
+            "step": "worker-health",
+            "requestId": "b194c3c6174bc5dab97ec4cccf18cab7920943d8b9141c11e3b6c0d61384edae",
+            "manifestDigest": "e3b34ffe401cf0640fb189105830c5bbffc31ade95d3a47380f8b0bf06aba5e4",
+            "artifact": {
+              "repositoryId": "example-agent",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "e597f1ec0059fc591454981a75d19286ea8bea48e70898dd28a38ae58a4f4733"
+              }
+            }
+          },
+          "correlationId": null
+        },
+        {
+          "source": "scheduler",
+          "eventId": "due-1",
+          "at": 1759999995,
+          "component": "scheduler",
+          "phase": "schedule",
+          "outcome": "queued",
+          "failureClass": null,
+          "binding": null,
+          "correlationId": "occurrence-demo-7"
+        },
+        {
+          "source": "workflow",
+          "eventId": "outside",
+          "at": 1759999050,
+          "component": "control",
+          "phase": "preflight",
+          "outcome": "pass",
+          "failureClass": null,
+          "binding": null,
+          "correlationId": "request-demo-1"
+        },
+        {
+          "source": "scheduler",
+          "eventId": "relay-1",
+          "correlationId": "occurrence-demo-7",
+          "at": 1759999999,
+          "component": "mail",
+          "phase": "delivery",
+          "outcome": "relay-accepted",
+          "failureClass": null,
+          "binding": null
+        }
+      ]
+    },
+    {
+      "application": "sample-eval",
+      "environment": "staging",
+      "target": "package",
+      "candidateVersion": "0.1.0",
+      "steps": [
+        {
+          "registration": {
+            "name": "qualify-eval",
+            "requestId": "37ce8bdf292e35b7269028003a462ecd9aa3dae1d1f7972294885c7b4b42f772",
+            "manifestDigest": "3878af43cf54c0045219438af2b4a24f1164b0de139ee5e0d2e44831b589a446",
+            "artifact": {
+              "repositoryId": "example-eval",
+              "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "ec3e0519dcf86efc07954035e87a2fe2ddd837724124292e48a998a052d60360"
+              }
+            },
+            "maximumAgeSeconds": null
+          },
+          "component": "package",
+          "phase": "acceptance",
+          "source": "workflow"
+        }
+      ],
+      "readbacks": {
+        "qualify-eval": {
+          "source": "workflow",
+          "observation": {
+            "requestId": "37ce8bdf292e35b7269028003a462ecd9aa3dae1d1f7972294885c7b4b42f772",
+            "manifestDigest": "3878af43cf54c0045219438af2b4a24f1164b0de139ee5e0d2e44831b589a446",
+            "artifact": {
+              "repositoryId": "example-eval",
+              "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "digest": {
+                "algorithm": "sha256",
+                "value": "ec3e0519dcf86efc07954035e87a2fe2ddd837724124292e48a998a052d60360"
+              }
+            },
+            "receiptSha256": "22469ab00c34e81a85934d4c6bc6681df3b5d30dd0dd01597a6fc80f9530b51c",
+            "observedAt": 1759999600,
+            "outcome": "pass"
+          }
+        }
+      },
+      "sources": [
+        {
+          "id": "workflow",
+          "kind": "workflow",
+          "owner": "package-reviewer",
+          "availability": "available",
+          "from": 1759999000,
+          "through": 1760000000,
+          "reference": {
+            "kind": "github-actions",
+            "repository": "example/sample-eval",
+            "runId": "102"
+          }
+        }
+      ],
+      "events": []
+    }
+  ]
+}
