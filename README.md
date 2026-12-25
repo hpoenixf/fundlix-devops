@@ -6,6 +6,8 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 > The public receiver components have been exercised together with a local Git queue, an offline npm install and an in-memory Issue API. This is not a live host qualification.
 
+[Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
+
 ## Optional: try the local example
 
 Requires Python 3.12+ and Node.js 22.14+ on a POSIX host. No keys, cloud account, dependencies to install, paid models, or real server are needed for the synthetic demo.
