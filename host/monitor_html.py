@@ -61,6 +61,8 @@ def target_card(target):
             trace = '<details><summary>Original evidence IDs</summary><dl>' + "".join(
                 f'<dt>{e(label)}</dt><dd><code>{e(row[key])}</code></dd>' for label, key in
                 (("Request", "requestId"), ("Manifest", "manifestDigest"), ("Artifact", "artifactSha256"), ("Receipt", "receiptSha256")) if key in row) + "</dl></details>"
+            if row.get("nextAction"):
+                trace += f'<small>{e(row["nextAction"])} · {e(row["coverage"])}</small>'
             rows.append((state, f'<strong>{e(row["component"])} / {e(row["phase"])}</strong><small>{e(row["name"])}</small>',
                          e(row["owner"]) + f'<small>{e(row["source"])}</small>',
                          e(utc(row["observedAt"])) if "observedAt" in row else "Not verified", trace))

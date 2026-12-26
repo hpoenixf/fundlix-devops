@@ -108,3 +108,51 @@ def suite_status_events(report, *, source, environment, now):
             need(len(events) <= 512, ERROR)
         need(r["status"] == r["history"][-1]["status"], ERROR)
     return events
+
+
+def planned_target(receiver, rid, *, application, component, candidate_version, source):
+    """Bind ONE original planned operation to an operator-supplied source.
+
+    Return monitor input, not authority. Keep the original observer timestamps.
+    The caller supplies independently verified source coverage and access scope.
+    """
+    from protocol.deploy_protocol import required_checks
+
+    target = receiver.target
+    row = receiver.ledger.original(target, rid)
+    intent = row["intent"]
+    need("plan" in intent and matches(ALIAS, component) and matches(ALIAS, application), ERROR)
+    plan = intent["plan"]
+    kind = plan["kind"]
+    stage = {"configuration": "configure", "qualification": "qualification", "migration": "migration"}
+    mutable = kind != "qualification"
+    steps, readbacks, events = [], {}, []
+    identity = dict(requestId=rid, manifestDigest=intent["manifestDigest"], artifact=intent["artifact"])
+    history = receiver.history(rid)
+    for name in sorted(required_checks(target, intent)):
+        phase = stage.get(kind, name if name in {"health", "capability"} else "acceptance")
+        age = plan["policy"]["freshnessSeconds"] if mutable else None
+        steps.append(dict(registration=dict(identity, name=name, maximumAgeSeconds=age),
+                          component=component, phase=phase, source=source["id"]))
+        for proof in history:
+            if name not in proof["checks"]:
+                continue
+            status = proof["checks"][name] if proof["matched"] else "unknown"
+            at, ref = proof["observedAt"], proof["receiptSha256"]
+            events.append(dict(source=source["id"], eventId=digest([ref, name]), correlationId=rid, at=at,
+                               component=component, phase=phase, outcome=status,
+                               failureClass="unknown" if status in ("unknown", "fail") else None,
+                               binding=dict(identity, step=name)))
+            if proof is history[-1]:
+                readbacks[name] = dict(source=source["id"], observation=dict(
+                    identity, receiptSha256=ref, observedAt=at, outcome=status))
+    # A passing probe alone cannot settle an interrupted operation.
+    steps.append(dict(registration=dict(identity, name="original-receipt", maximumAgeSeconds=None),
+                      component=component, phase="delivery", source=source["id"]))
+    if history:
+        outcome = {"accepted": "pass", "blocked": "fail", "observe-only": "unknown"}.get(row["phase"], "pending")
+        saved = receiver.ledger.lookup(rid)
+        readbacks["original-receipt"] = dict(source=source["id"], observation=dict(
+            identity, receiptSha256=digest(saved), observedAt=history[-1]["observedAt"], outcome=outcome))
+    return dict(application=application, environment=target["environment"], target=target["target"],
+                candidateVersion=candidate_version, steps=steps, readbacks=readbacks, sources=[source], events=events)

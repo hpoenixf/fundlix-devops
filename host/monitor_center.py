@@ -18,7 +18,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
-PHASES = {"register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
+PHASES = {"migration", "qualification", "capability", "register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
           "health", "acceptance", "evaluate", "publish", "rollback", "recover", "schedule",
           "model", "generation", "delivery", "monitor", "unknown"}
 OUTCOMES = {"queued", "claimed", "running", "pass", "fail", "blocked", "unknown", "pending",
@@ -163,6 +163,17 @@ def project_target(value, window, now):
         if source["conflictingEvents"] and source["coverage"] == "covered":
             source["coverage"] = "conflict"
     events.sort(key=lambda e: (e["at"], e["source"], e["eventId"]))
+    # Never let a diagnostic event fill a missing or stale acceptance check.
+    for row in progress["steps"] if progress else ():
+        source = sources[row["source"]]
+        row["coverage"] = source["coverage"]
+        row["nextAction"] = {
+            "missing": "locate-original-receipt", "pending": "read-original-evidence",
+            "unknown": "reconcile-original-only", "stale": "refresh-observation-only",
+            "conflict": "verify-source-and-binding", "fail": "inspect-original-failure",
+        }.get(row["state"])
+        row["relatedEventIds"] = [event["eventId"] for event in events if event.get("step") == row["name"]]
+
     return {**{k: value[k] for k in ("application", "environment", "target", "candidateVersion")},
             "sourceRevision": registrations[0]["artifact"]["revision"] if registrations else None,
             "progress": progress, "sources": list(sources.values()), "events": events}
@@ -213,6 +224,9 @@ def render(view):
                 last = f" (last {row['reportedOutcome']})" if row["state"] == "stale" else ""
                 lines.append(f"  {row['state']:8}{last} {row['component']}/{row['phase']} {row['name']}  owner={row['owner']} source={row['source']} observed={observed}\n"
                              f"           request={row['requestId']} artifact={row['artifactSha256']}")
+                if row["nextAction"]:
+                    lines.append(f"           next={row['nextAction']} coverage={row['coverage']} "
+                                 f"receipt={row.get('receiptSha256', 'missing')}")
             next_read = progress["nextReadback"]
             if next_read is not None:
                 lines.append(f"  Next readback: {next_read['name']} ({next_read['action']})")
