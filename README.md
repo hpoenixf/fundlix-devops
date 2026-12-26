@@ -8,6 +8,16 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 [Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
 
+## Try the complete delivery flow
+
+From a reviewed checkout on Linux, use a non-root account with Python 3.12+, Node 24, npm, tar, Git and loopback access.
+
+```sh
+python3 -I -B demo/upgrade.py
+```
+
+Follow [installation, normal upgrades and recovery](DELIVERY.md) to trace nine synthetic requests through the Git inbox, durable claim, independent checks and original notification. The exercise covers executor replacement, a configuration change, disposable SQL, inactive npm qualification and a static Web release with exact rollback. To inspect a result after shutdown, [save and reopen a receipt](DELIVERY.md#read-an-existing-request) without starting another exercise. See [candidate scope](RELEASE.md) and [#20](https://github.com/hpoenixf/fundlix-devops/issues/20).
+
 ## Optional: try the local example
 
 Requires Python 3.12+ and Node.js 22.14+ on a POSIX host. No keys, cloud account, dependencies to install, paid models, or real server are needed for the synthetic demo.

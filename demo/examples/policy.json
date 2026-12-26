@@ -1,0 +1,10 @@
+{
+  "schema": "delivery-policy@1",
+  "timeoutSeconds": 10,
+  "observationAttempts": 2,
+  "minimumPassPercent": 90,
+  "freshnessSeconds": 120,
+  "budgetMicros": 100000,
+  "rateMicrosPerSecond": 50,
+  "optionalChecks": []
+}

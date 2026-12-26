@@ -258,6 +258,37 @@ class HostTests(unittest.TestCase):
         self.assertEqual(self.supervisor.stopped,2)
         self.assertEqual(self.supervisor.active,self.baseline)
 
+    def test_process_exits_between_activation_and_ledger_commit(self):
+        self.grant("interrupted")
+        # A real claimant process dies after receiving the activation response.
+        # Its existing supervisor remains live and is the only owner of the child.
+        program = """
+import os, sys
+sys.path.insert(0, sys.argv.pop(1))
+import once
+record = once.Operator.record
+def interrupt(self, ledger, rid, intent, phase, *rest):
+    if phase == "switched":
+        os._exit(75)
+    return record(self, ledger, rid, intent, phase, *rest)
+once.Operator.record = interrupt
+sys.exit(once.main())
+"""
+        result = subprocess.run([PYTHON, "-I", "-B", "-c", program, str(HERE), "--config",
+                                 str(self.cfg), "apply", "interrupted"], timeout=8, capture_output=True)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        rid = self.supervisor.binding
+        self.assertEqual(self.cli("status", rid)["phase"], "installed")
+        self.assertEqual(self.cli("apply", "interrupted")["disposition"], "readback-only")
+        self.supervisor.fail_inspect = True
+        self.assertEqual(self.cli("observe", rid, expected=2)["readback"], "unconfirmed")
+        self.grant("competing")
+        self.assertEqual(self.cli("apply", "competing", expected=1)["code"], "ACTIVE_REQUEST_REQUIRES_READBACK")
+        self.supervisor.fail_inspect = False
+        self.supervisor.probe(28)
+        self.assertEqual(self.cli("observe", rid)["phase"], "accepted")
+        self.assertEqual([v for v, _ in self.supervisor.calls if v != "inspect"], ["install", "activate"])
+
     def test_activate_timeout_keeps_original_and_later_read_only_observation_recovers(self):
         self.grant('delayed')
         self.supervisor.lose_activation_ack=True

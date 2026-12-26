@@ -57,7 +57,7 @@ class NativeSlots:
         # Same UTF-8 / ASCII-escaped, sorted compact JSON wire identity as the native receiver.
         return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
-    def read_slot(self, digest):
+    def read_files(self, digest):
         require(_digest(digest), 'BAD_SLOT')
         folder = self.root / digest
         self._directory(folder)
@@ -74,6 +74,10 @@ class NativeSlots:
                 files[name] = raw.decode('utf-8')
         require(self._identity(files) == digest, 'SLOT_CORRUPT')
         require(self.inspect_files(files) is None, 'INCOMPATIBLE_INTERFACE')
+        return files
+
+    def read_slot(self, digest):
+        self.read_files(digest)
         return digest
 
     def install(self, files, target):
@@ -95,7 +99,6 @@ class NativeSlots:
         return self.read_slot(target)
 
     def _select(self, digest):
-        self.read_slot(digest)
         with tempfile.TemporaryDirectory(dir=self.root) as temp:
             link = Path(temp) / 'next'
             link.symlink_to(digest)
@@ -132,17 +135,33 @@ class NativeSlots:
             require(previous and previous != before, 'NO_ROLLBACK')
             target = self.read_slot(previous)
             result.update(result='restored', previous=None, rollbackFromSlot=target)
+        self._commit_selection(before, target)
+        return dict(result, current=target)
+
+    def select_installed(self, expected_current, target, *, reauthorize):
+        """Claimant already verified deployment or rollback and recorded install."""
+        require(self.current() == expected_current and target != expected_current, 'SELECTION_DRIFT')
+        require(callable(reauthorize), 'LOCAL_CHECKS_REQUIRED')
+        self._commit_selection(expected_current, target, reauthorize=reauthorize)
+
+    def _commit_selection(self, before, target, *, reauthorize=None):
         require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
+        self.read_slot(target)
+        if reauthorize is not None:
+            require(reauthorize() is None, 'AUTHORIZATION_CHANGED')
         try:
             self._select(target)
             require(self.current() == target, 'READBACK_FAILED')
             require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
+            if reauthorize is not None:
+                # Still idle. Restore selection on refusal before any handoff.
+                require(reauthorize() is None, 'AUTHORIZATION_CHANGED')
         except Exception:
             try:
+                self.read_slot(before)
                 self._select(before)
                 require(self.current() == before, 'READBACK_FAILED')
                 require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
             except Exception:
                 raise ValueError('RESTORE_UNCONFIRMED') from None
             raise ValueError('PREVIOUS_SLOT_RESTORED') from None
-        return dict(result, current=target)

@@ -11,14 +11,14 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protocol.deploy_protocol import Block, need, shape, matches
-from protocol.readback_progress import delivery_progress
+from protocol.readback_progress import MAX_READBACKS, delivery_progress
 
 ALIAS = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
-PHASES = {"register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
+PHASES = {"migration", "qualification", "capability", "register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
           "health", "acceptance", "evaluate", "publish", "rollback", "recover", "schedule",
           "model", "generation", "delivery", "monitor", "unknown"}
 OUTCOMES = {"queued", "claimed", "running", "pass", "fail", "blocked", "unknown", "pending",
@@ -27,6 +27,7 @@ FAILURE_CLASSES = {"configuration", "identity", "artifact", "installation", "act
                    "runtime", "dependency", "permission", "timeout", "delivery", "unknown"}
 SOURCE_KINDS = {"workflow", "host", "scheduler", "monitor", "other"}
 AVAILABILITY = {"available", "partial", "unavailable", "unknown"}
+MAX_EVENTS = 512
 MAX_BYTES = 2 * 1024 * 1024
 ERROR = "MONITOR_INPUT_INVALID"
 
@@ -78,9 +79,9 @@ def project_target(value, window, now):
          and all(matches(ALIAS, value[k]) for k in ("application", "environment", "target"))
          and (value["candidateVersion"] is None or matches(VERSION, value["candidateVersion"]))
          and type(value["sources"]) is list and 0 < len(value["sources"]) <= 32
-         and type(value["steps"]) is list and len(value["steps"]) <= 16
+         and type(value["steps"]) is list and len(value["steps"]) <= MAX_READBACKS
          and type(value["readbacks"]) is dict and type(value["events"]) is list
-         and len(value["events"]) <= 512, ERROR)
+         and len(value["events"]) <= MAX_EVENTS, ERROR)
     sources = {}
     for source in value["sources"]:
         row = source_row(source, window, now)
@@ -163,6 +164,18 @@ def project_target(value, window, now):
         if source["conflictingEvents"] and source["coverage"] == "covered":
             source["coverage"] = "conflict"
     events.sort(key=lambda e: (e["at"], e["source"], e["eventId"]))
+    # Never let a diagnostic event fill a missing or stale acceptance check.
+    for row in progress["steps"] if progress else ():
+        source = sources[row["source"]]
+        row["coverage"] = source["coverage"]
+        row["nextAction"] = {
+            "missing": "locate-original-receipt", "pending": "read-original-evidence",
+            "unknown": "reconcile-original-only", "stale": "refresh-observation-only",
+            "conflict": "verify-source-and-binding", "fail": "inspect-original-failure",
+            "superseded": "inspect-selected-generation",
+        }.get(row["state"])
+        row["relatedEventIds"] = [event["eventId"] for event in events if event.get("step") == row["name"]]
+
     return {**{k: value[k] for k in ("application", "environment", "target", "candidateVersion")},
             "sourceRevision": registrations[0]["artifact"]["revision"] if registrations else None,
             "progress": progress, "sources": list(sources.values()), "events": events}
@@ -213,6 +226,9 @@ def render(view):
                 last = f" (last {row['reportedOutcome']})" if row["state"] == "stale" else ""
                 lines.append(f"  {row['state']:8}{last} {row['component']}/{row['phase']} {row['name']}  owner={row['owner']} source={row['source']} observed={observed}\n"
                              f"           request={row['requestId']} artifact={row['artifactSha256']}")
+                if row["nextAction"]:
+                    lines.append(f"           next={row['nextAction']} coverage={row['coverage']} "
+                                 f"receipt={row.get('receiptSha256', 'missing')}")
             next_read = progress["nextReadback"]
             if next_read is not None:
                 lines.append(f"  Next readback: {next_read['name']} ({next_read['action']})")

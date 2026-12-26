@@ -176,6 +176,7 @@ class Operator:
             return None
         need(row and row[0] == self.target['target'], 'ORIGINAL_REQUEST_REQUIRED')
         intent = decode(row[3].encode())
+        self.proto.validate_request(intent)  # Legacy helpers cannot consume planned operations.
         need(intent['manifestDigest'] == self.manifest, 'ORIGINAL_TARGET_CHANGED')
         return {'requestId':rid,'phase':row[1],'outcome':row[2],'intent':intent,'installed':bool(row[4]),'switched':bool(row[5])}
 
