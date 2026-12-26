@@ -141,6 +141,7 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
 
     # Bound the SQLite read and the fan-out independently. Iterating by observation
     # keeps the newest evidence for every check even when one check is very busy.
+    selection = receiver.selection_state(row, receiver.ledger.checkpoint(target))
     history = receiver.history(rid, limit=MAX_EVENTS + 1)
     events = deque(maxlen=MAX_EVENTS + 1)
     readbacks = {}
@@ -164,6 +165,10 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
                                failureClass="unknown" if status in ("unknown", "fail") else None,
                                binding=dict(identity, step=alias)))
             if proof is history[-1]:
+                # Keep the event and immutable settlement. A subsequent release
+                # invalidates the mutable "current" interpretation immediately.
+                if status == "pass" and selection in ("superseded", "unconfirmed"):
+                    status = "superseded" if selection == "superseded" else "unknown"
                 readbacks[alias] = dict(source=source["id"], observation=dict(
                     identity, receiptSha256=ref, observedAt=at, outcome=status))
     if len(history) > MAX_EVENTS or len(events) > MAX_EVENTS:

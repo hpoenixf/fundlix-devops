@@ -65,19 +65,22 @@ def delivery_progress(registered_steps, readbacks, *, now):
                   and all(observation[k] == expected[k] for k in ("requestId", "manifestDigest", "artifact"))
                   and matches(SHA, observation["receiptSha256"])
                   and _timestamp(observation["observedAt"]) and observation["observedAt"] <= now
-                  and observation["outcome"] in ("pass", "fail", "pending", "unknown")):
+                  and (observation["outcome"] in ("pass", "fail", "pending", "unknown")
+                       or observation["outcome"] == "superseded" and expected["maximumAgeSeconds"] is not None)):
             # Do not echo wrong identities, malformed records or source diagnostics.
             state = "conflict"
         else:
             row.update(observedAt=observation["observedAt"],
                        receiptSha256=observation["receiptSha256"], reportedOutcome=observation["outcome"])
             age = expected["maximumAgeSeconds"]
-            state = ("stale" if age is not None and now - observation["observedAt"] > age
+            state = ("stale" if age is not None and observation["outcome"] != "superseded"
+                     and now - observation["observedAt"] > age
                      else observation["outcome"])
         row["state"] = state
         rows.append(row)
         if state != "pass" and next_readback is None:
             next_readback = {"name": name, "action": "inspect-original-failure" if state == "fail"
+                             else "inspect-selected-generation" if state == "superseded"
                              else "read-original-evidence"}
 
     return {"schema": "deploy-readback-progress@1", "steps": rows,

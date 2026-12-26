@@ -172,6 +172,7 @@ def project_target(value, window, now):
             "missing": "locate-original-receipt", "pending": "read-original-evidence",
             "unknown": "reconcile-original-only", "stale": "refresh-observation-only",
             "conflict": "verify-source-and-binding", "fail": "inspect-original-failure",
+            "superseded": "inspect-selected-generation",
         }.get(row["state"])
         row["relatedEventIds"] = [event["eventId"] for event in events if event.get("step") == row["name"]]
 

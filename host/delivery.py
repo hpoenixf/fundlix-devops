@@ -178,6 +178,24 @@ class Delivery:
             measured["recording"] = "unconfirmed"
         return measured
 
+    def selection_state(self, row, checkpoint):
+        """An old accepted release cannot describe a later generation, even with identical bytes."""
+        intent = row["intent"]
+        if intent["operation"] == "apply":
+            return "independent"
+        expected = intent["generation"] + int(row["switched"])
+        if checkpoint["generation"] > expected:
+            return "superseded"
+        if checkpoint["generation"] != expected or checkpoint["active"] != intent["artifact"]:
+            return "unconfirmed"
+        # An outstanding switch may already have taken effect outside the ledger.
+        for pending in self.ledger.db.execute("""SELECT intent FROM requests WHERE target=? AND id<>?
+                AND phase NOT IN ('accepted','blocked')""", (intent["target"], row["requestId"])):
+            other = json.loads(pending["intent"])
+            if other["operation"] != "apply" and other["artifact"] != checkpoint["active"]:
+                return "unconfirmed"
+        return "current"
+
     def status(self, rid):
         """Read original settlement, current ledger selection and measured totals independently."""
         record = self.ledger.original(self.target, rid)
@@ -214,6 +232,7 @@ class Delivery:
         return dict(schema="delivery-status@1", requestId=rid, kind=plan["kind"], operation=intent["operation"],
                     phase=record["phase"], outcome=record["outcome"], installationObserved=record["installed"],
                     switchObserved=record["switched"], generation=intent["generation"],
+                    selectionState=self.selection_state(record, selected),
                     selectedGeneration=selected["generation"], selectedArtifactSha256=selected["active"]["digest"]["value"],
                     artifactSha256=intent["artifact"]["digest"]["value"], policySha256=policy(plan["policy"]),
                     notification=self.notification_status(rid), latestObservation=evidence[-1] if evidence else None,

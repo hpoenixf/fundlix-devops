@@ -75,6 +75,7 @@ class ExerciseTests(unittest.TestCase):
             if i == 7:
                 self.assertNotEqual(report["selectedArtifactSha256"], report["artifactSha256"])
                 self.assertEqual(report["selectedGeneration"], 2)
+                self.assertEqual(report["selectionState"], "superseded")
         self.assertEqual(before, {f: f.read_bytes() for f in snapshots.rglob("*") if f.is_file()})
         for folder in (snapshots / "missing", snapshots / "fixture-receiver"):
             bad = subprocess.run(args[:5] + [str(folder), "--request", receipts[-1]["requestId"]],
@@ -127,6 +128,29 @@ class IndependentReadbacks(unittest.TestCase):
         self.assertIn("inspect-original-failure", render_html(view))
         self.assertEqual(web.ledger.db.total_changes, before)
         self.assertEqual(web.finish(*web.candidate("a", 15, 1, "rollback"))["phase"], "accepted")
+
+    def test_original_receipt_stays_valid_but_not_current_during_or_after_rollback(self):
+        web = self.web
+        web.finish(self.intent, self.adapter)
+        self.assertTrue(self.view()["targets"][0]["progress"]["allCurrentAndPassing"])
+        back, adapter = web.candidate("a", 15, 1, "rollback")
+        web.submit(back, adapter)
+        self.assertEqual(web.receiver.status(self.rid)["selectionState"], "unconfirmed")
+        self.assertFalse(self.view()["targets"][0]["progress"]["allCurrentAndPassing"])
+        web.receiver.collect(request_id(back), adapter)
+        web.reopen()
+        for now in (150, 350):
+            view = self.view(now)
+            progress = view["targets"][0]["progress"]
+            self.assertFalse(progress["allCurrentAndPassing"])
+            self.assertEqual({s["name"]: s["state"] for s in progress["steps"]},
+                             {"business": "superseded", "health": "superseded", "original-receipt": "pass"})
+            self.assertEqual(progress["nextReadback"]["action"], "inspect-selected-generation")
+            self.assertIn("superseded", render_html(view))
+        # Returning to identical B bytes in another generation cannot revive B's old probe.
+        web.finish(*web.candidate("b", 16, 2))
+        self.assertEqual(web.receiver.status(self.rid)["selectionState"], "superseded")
+        self.assertFalse(self.view()["targets"][0]["progress"]["allCurrentAndPassing"])
 
     def test_missing_unknown_and_stale_stay_distinct_from_durable_receipt(self):
         web = self.web
