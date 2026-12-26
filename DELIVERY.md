@@ -40,6 +40,55 @@ Expect `phase=accepted`, `notification=confirmed`, `selectionState=superseded` a
 
 [Readback](host/readback.py) opens the original ledger read-only. It reports recorded facts, including the latest observation, without contacting a service or reconstructing a grant. Missing, malformed or wrong-target evidence returns a generic error. Use [the monitor](host/README.md#monitor-existing-receipts-and-log-sources) with authorized source coverage to assess freshness and identify the next safe read.
 
+### A successful read does not establish current acceptance
+
+Exit 0 means the protected request was readable. Check the JSON before interpreting the result. A saved ledger cannot prove current service health or grant permission for another action.
+
+| Exit | Original `phase` and `selectionState` | Evidence and next safe read |
+| --- | --- | --- |
+| 0 | `accepted` / `current` | The accepted generation matched the selection at snapshot time. Check the independent observer's identity, checks and freshness. |
+| 0 | `accepted` / `superseded` | Historical acceptance remains intact. Read the selected generation and its own observations. |
+| 0 | `observe-only` or `unconfirmed` selection | An effect may be incomplete. Reconcile the original claim with the supervisor and independent observer. Never redispatch to find out. |
+| 0 | `blocked` | A terminal failure is recorded. Inspect the original failed step and evidence before deciding on a separately authorized recovery. |
+| 2 | No status, `REQUEST_READBACK_UNAVAILABLE` | Check the ID, protected state directory, access and target binding. No deployment verdict is available. |
+
+To see the **same request** on each side of rollback, run this standalone alternative to the full exercise from the repository root. It creates two disposable snapshots in one local Web lifecycle. After shutdown all three reads use the snapshots alone.
+
+```sh
+python3 -B - <<'PY'
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json, subprocess, sys
+from demo.adapters import WebFixture
+from demo.receiver import DEFAULT_POLICY
+from demo.upgrade import snapshot
+
+with TemporaryDirectory() as folder:
+    root = Path(folder).resolve()
+    before, after = root / "before", root / "after"
+    before.mkdir()
+    after.mkdir()
+    with closing(WebFixture(root, DEFAULT_POLICY)) as web:
+        web.enroll()
+        rid = web.finish(*web.candidate("b", 14))["requestId"]
+        snapshot(web, before)
+        web.finish(*web.candidate("a", 15, 1, "rollback"))
+        snapshot(web, after)
+    for state, key in [(before, rid), (after, rid), (after, "0"*64)]:
+        result = subprocess.run([sys.executable, "-I", "-B", "host/readback.py",
+            "--state", str(state / "fixture-web"), "--request", key], capture_output=True)
+        if result.returncode:
+            print(result.returncode, result.stderr.decode().strip())
+        else:
+            row = json.loads(result.stdout)
+            assert row["requestId"] == rid and not row["authorizesMutation"]
+            print(result.returncode, row["phase"], row["selectionState"], row["selectedGeneration"])
+PY
+```
+
+The first read returned `0 accepted current 1`, the second `0 accepted superseded 2` and the third `2 REQUEST_READBACK_UNAVAILABLE`. The third ID is absent. The forward receipt remains accepted in both snapshots.
+
 ## One-time integration
 
 1. Register a [target](protocol/PROTOCOL.md) with the existing operator. Bind the stable repository ID, receiver, authority, environment, permitted operations and checks. Keep the source resolver, admission policy, credential references, launcher, locks, ledger and history outside selectable slots. Only authorized operators can change those bindings.
@@ -67,6 +116,14 @@ Expect `phase=accepted`, `notification=confirmed`, `selectionState=superseded` a
 | [Migration](demo/examples/migration.json) | Experimental adapter. The supplied backend accepts only the exact reviewed SQLite CREATE and ALTER in a disposable in-memory database. It snapshots before applying, commits schema and journal together and rolls back transaction errors before commit. Restoring application code never reverses SQL. |
 
 ## Change policy without a code edit
+
+Validate just the local document with Python alone, from the repository root.
+
+```sh
+python3 -I -B demo/upgrade.py --validate-policy demo/examples/policy.json
+```
+
+Exit 0 returns `valid: true`, the existing canonical `policySha256` and `authorizesMutation: false`. An unreadable file, duplicate key, unsupported option or out-of-range value returns exit 2 and `POLICY_INVALID`. Validation checks the document only. It cannot approve a grant, report deployment readiness or confirm a check is installed. Use `--reference` to inspect the bounds. The separate `--policy` command below runs the full synthetic flow.
 
 ```sh
 work=$(mktemp -d)

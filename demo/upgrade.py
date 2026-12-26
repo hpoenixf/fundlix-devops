@@ -13,9 +13,6 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 if __package__ in ("", None):
     sys.path.insert(0, str(HERE.parent))
-from demo.adapters import OfflineTool, WebFixture
-from demo.migration import PLAN, SyntheticSQLite
-from demo.receiver import ReceiverFixture, identity, intent_for
 from demo.smoke import config_json
 from host.changes import Configuration, Migration
 from host.delivery import Change, Delivery, Release, notify, reference, request_id
@@ -90,6 +87,7 @@ def deliver(queue, operator, intent, adapter):
 
 
 def change(operator, event, settings, value, adapter):
+    from demo.receiver import identity, intent_for
     intent = intent_for(operator.target, event, identity("b"*40, digest(value)), adapter.kind, value,
                         canonical(value).encode(), settings=settings, operation="apply")
     return intent, adapter
@@ -112,6 +110,12 @@ def snapshot(operator, folder):
 
 
 def exercise(root, settings, *, save_state=None):
+    # Fixture modules load their own example JSON. A validation-only run must
+    # still work when someone is editing those files or they are unavailable.
+    from demo.adapters import OfflineTool, WebFixture
+    from demo.migration import PLAN, SyntheticSQLite
+    from demo.receiver import ReceiverFixture
+
     policy(settings)
     if save_state is not None:
         save_state.mkdir(mode=0o700)
@@ -170,18 +174,31 @@ def reference_view():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy", type=Path, default=HERE / "examples/policy.json")
+    parser.add_argument("--policy", type=Path, help="policy for the full synthetic exercise")
     parser.add_argument("--save-state", type=Path, help="save synthetic readback snapshots in a new private directory")
     display = parser.add_mutually_exclusive_group()
+    display.add_argument("--validate-policy", type=Path, metavar="FILE",
+                         help="validate only the given policy and print its canonical digest")
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     args = parser.parse_args()
+    if args.validate_policy is not None:
+        if args.save_state is not None or args.policy is not None:
+            parser.error("validation cannot run an exercise or save state")
+        try:
+            pin = policy(config_json(args.validate_policy))
+        except (OSError, ValueError, RecursionError):
+            print("POLICY_INVALID", file=sys.stderr)
+            return 2
+        print(json.dumps(dict(valid=True, policySha256=pin, authorizesMutation=False)))
+        return 0
     if args.reference:
         print(json.dumps(reference_view(), indent=2))
         return 0
     try:
         with tempfile.TemporaryDirectory() as folder:
-            summary, view = exercise(Path(folder).resolve(), config_json(args.policy), save_state=args.save_state)
+            summary, view = exercise(Path(folder).resolve(), config_json(args.policy or HERE / "examples/policy.json"),
+                                     save_state=args.save_state)
         print(json.dumps(view if args.monitor else summary, indent=2))
     except Exception as exc:
         from protocol.deploy_protocol import Block
