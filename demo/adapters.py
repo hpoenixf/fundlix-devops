@@ -81,7 +81,7 @@ class WebFixture(Operator):
         results = assess(self.target, intent, report, nonce)
         need(report["matched"] and not report["terminal"] and set(results.values()) == {"pass"}
              and set(results) == required_checks(self.target, intent), "BASELINE_REJECTED")
-        self.ledger.enroll_fixture(self.target, intent["artifact"], verified_baseline=True)
+        self.ledger.enroll_fixture(self.target, intent["artifact"], verified_baseline=True, baseline=intent)
 
     def close(self):
         self.server.shutdown()

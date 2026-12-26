@@ -113,6 +113,12 @@ def validate_request(request, *, planned=False):
     artifact(request["artifact"])
 
 
+def release_source(intent):
+    """Policy can evolve independently of the pinned source and effective bytes."""
+    plan = intent["plan"]
+    return digest([plan["kind"], intent["artifact"], plan["reviewSha256"], plan["transportSha256"]])
+
+
 class Ledger:
     def __init__(self, path):
         # Caller provides a private local state path. SDK/remote adapters are deliberately out of scope.
@@ -134,6 +140,11 @@ class Ledger:
                 self.db.execute('CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, row TEXT NOT NULL)')
                 self.db.execute('''CREATE TABLE IF NOT EXISTS observations (
                     request TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (request, evidence))''')
+                self.db.execute("CREATE INDEX IF NOT EXISTS observation_tail ON observations(request)")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS release_bindings (
+                    target TEXT NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL,
+                    activation TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(target, generation))""")
+                self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS activation_origin ON release_bindings(activation)")
                 self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()
@@ -153,13 +164,49 @@ class Ledger:
         else:
             self.db.commit()
 
-    def enroll_fixture(self, target, active, *, verified_baseline=False):
+    def enroll_fixture(self, target, active, *, verified_baseline=False, baseline=None):
         # Synthetic bootstrap only, not an enrollment API or policy migration.
         target_hash = manifest(target)
         need(artifact(active)["repositoryId"] == target["repositoryId"], "SOURCE_UNAUTHORIZED")
         need(verified_baseline is True, "BASELINE_ACCEPTANCE_REQUIRED")
-        self.db.execute("INSERT INTO targets VALUES (?,?,0,?,1,NULL,0)", (target["target"], target_hash, canonical(active)))
+        with self.write():
+            self.db.execute("INSERT INTO targets VALUES (?,?,0,?,1,NULL,0)", (target["target"], target_hash, canonical(active)))
+            if baseline is not None:
+                validate_request(baseline, planned=True)
+                need("plan" in baseline and baseline["operation"] == "deploy" and baseline["generation"] == 0
+                     and baseline["manifestDigest"] == target_hash and baseline["target"] == target["target"]
+                     and baseline["artifact"] == active, "BASELINE_BINDING_MISMATCH")
+                self._bind_release(baseline, 0)
         return target_hash
+
+    def _bind_release(self, intent, generation):
+        activation = digest(["native-origin@1", intent["origin"]])
+        if generation == 0:
+            need(self.lookup(activation) is None and not self._is_activation(activation), "ENROLLMENT_ORIGIN_USED")
+        self.db.execute("INSERT INTO release_bindings VALUES (?,?,?,?,?)",
+                        (intent["target"], generation, intent["plan"]["kind"], activation, release_source(intent)))
+
+    def _is_activation(self, rid):
+        return self.db.execute("SELECT 1 FROM release_bindings WHERE activation=?", (rid,)).fetchone() is not None
+
+    def release_binding(self, target, generation):
+        row = self.db.execute("""SELECT kind, activation, source FROM release_bindings
+                                 WHERE target=? AND generation=?""", (target["target"], generation)).fetchone()
+        return dict(row) if row else None
+
+    def reusable(self, target, intent):
+        """Only the current or one rollback-eligible previous generation can reuse its source."""
+        if intent["operation"] == "apply":
+            return False
+        live = self.checkpoint(target)
+        rollback = intent["operation"] == "rollback"
+        if live["generation"] != intent["generation"] or live["previous" if rollback else "active"] != intent["artifact"]:
+            return False
+        saved = self.release_binding(target, live["generation"] - int(rollback))
+        if saved is None:  # A legacy fixture never recorded provenance. Require full verification.
+            return False
+        need(saved["source"] == release_source(intent), "RELEASE_PROVENANCE_CHANGED")
+        return True
 
     def lookup(self, request_id):
         # A state read does not authorize read access; the embedding operator is responsible for access scope.
@@ -196,10 +243,17 @@ class Ledger:
             if existing:
                 need(existing["intent"] == serialized, "ORIGINAL_INTENT_CHANGED")
                 return {**self.lookup(request_id), "disposition": "readback-only"}
+            need(not self._is_activation(request_id), "ENROLLMENT_ORIGIN_USED")
             live = self.db.execute("SELECT * FROM targets WHERE id=?", (target["target"],)).fetchone()
             need(live and live["manifest"] == target_hash and live["generation"] == request["generation"], "TARGET_BINDING_CHANGED")
             need(type(now) is int and request["issuedAt"] <= now < request["expiresAt"], "INTENT_EXPIRED")
             need(not self.db.execute("SELECT 1 FROM requests WHERE target=? AND phase NOT IN ('accepted','blocked')", (target["target"],)).fetchone(), "ACTIVE_REQUEST_REQUIRES_READBACK")
+            if request["operation"] != "apply":
+                active_binding = self.release_binding(target, request["generation"])
+                kind = request.get("plan", {}).get("kind", "application")
+                need(kind == (active_binding["kind"] if active_binding else "application"), "RELEASE_KIND_CHANGED")
+                if "plan" in request:
+                    self.reusable(target, request)
             wanted = canonical(request["artifact"])
             unchanged = "plan" in request and request["operation"] == "deploy" and wanted == live["active"]
             if not unchanged and request["operation"] != "apply":
@@ -274,6 +328,8 @@ class Ledger:
                   WHERE id=? AND manifest=? AND generation=?''', (canonical(intent["artifact"]), int(intent["operation"] == "deploy"),
                     target["target"], target_hash, intent["generation"]))
                 need(changed.rowcount == 1, "TARGET_BINDING_CHANGED")
+                if "plan" in intent:
+                    self._bind_release(intent, intent["generation"] + 1)
                 switched = 1
             self.db.execute("INSERT INTO receipts VALUES (?,?)", (receipt["receiptId"], evidence))
             self.db.execute("UPDATE requests SET phase=?,outcome=?,installed=?,switched=? WHERE id=?",

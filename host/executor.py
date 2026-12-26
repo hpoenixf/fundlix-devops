@@ -88,6 +88,7 @@ class Executor:
         question = binding(intent, secrets.token_hex(32))
         live = self.running(dict(question), intent["plan"]["policy"]["timeoutSeconds"])
         need(type(live) is dict and live.get("runningSlot") == before and live.get("matched") is True
+             and live.get("activationId") == checkpoint["activationId"]
              and all(live.get(k) == v for k, v in question.items()), "PREDECESSOR_DRIFT")
         self.slots.select_installed(before, after)
         # The stable launcher remains outside the selected slot. Lost acknowledgement
@@ -112,7 +113,7 @@ class Executor:
         self.verify(intent)
         challenge = secrets.token_hex(32)
         report = self.inspect(intent, challenge)
-        checks = assess(target, intent, report, challenge, current=True)
+        checks = assess(target, intent, report, challenge)
         need(report["matched"] and not report["terminal"] and set(checks) == required_checks(target, intent)
              and set(checks.values()) == {"pass"}, "BASELINE_ACCEPTANCE_REQUIRED")
-        return ledger.enroll_fixture(target, intent["artifact"], verified_baseline=True)
+        return ledger.enroll_fixture(target, intent["artifact"], verified_baseline=True, baseline=intent)

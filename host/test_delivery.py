@@ -124,6 +124,65 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(op.ledger.checkpoint(op.target), self.initial)
         self.assertEqual(op.starts, 1)
 
+    def test_enrollment_event_cannot_be_reused_for_an_upgrade(self):
+        with self.assertRaisesRegex(Block, "ENROLLMENT_ORIGIN_USED"):
+            self.op.submit(*self.op.candidate("b", 1))
+        self.assertEqual(self.op.starts, 1)
+
+    def test_same_bytes_wrong_running_origin_cannot_pass_a_noop_after_reopen(self):
+        op = self.op
+        self.assertEqual(op.finish(self.intent, self.adapter)["phase"], "accepted")
+        op.reopen()
+        intent, adapter = op.candidate("b", 3, 1)
+        op.submit(intent, adapter)
+        def drift(*args):
+            return dict(op.running(*args), activationId="f"*64)
+        with patch.object(adapter, "running", drift):
+            self.assertEqual(op.receiver.collect(request_id(intent), adapter)["phase"], "observe-only")
+        self.assertEqual(op.receiver.collect(request_id(intent), adapter)["outcome"], "current-verified")
+        self.assertEqual(op.starts, 2)
+
+    def test_same_bytes_wrong_origin_blocks_switch_and_keeps_a_running(self):
+        op = self.op
+        def drift(*args):
+            return dict(op.running(*args), activationId="e"*64)
+        with patch.object(self.adapter, "running", drift):
+            result = op.submit(self.intent, self.adapter)
+        self.assertEqual(result["phase"], "observe-only")
+        self.assertEqual(self.adapter.slots.current(), self.initial["active"]["digest"]["value"])
+        self.assertEqual(op.starts, 1)
+
+    def test_rollback_checks_retained_source_and_never_requires_another_upload(self):
+        op = self.op
+        self.assertEqual(op.finish(self.intent, self.adapter)["phase"], "accepted")
+        op.reopen()
+        back, adapter = op.candidate("a", 3, 1, "rollback")
+        adapter.archive = None
+        for key in ("reviewSha256", "transportSha256"):
+            altered = copy.deepcopy(back)
+            altered["plan"][key] = "f"*64
+            with self.assertRaisesRegex(Block, "RELEASE_PROVENANCE_CHANGED"):
+                op.submit(altered, adapter)
+        self.assertIsNone(op.ledger.lookup(request_id(back)))
+        with patch.object(adapter, "verify") as verify, patch.object(adapter, "install") as install:
+            self.assertEqual(op.finish(back, adapter)["phase"], "accepted")
+            verify.assert_not_called()
+            install.assert_not_called()
+        self.assertEqual(op.ledger.release_binding(op.target, 2)["activation"], request_id(back))
+        self.assertEqual(op.ledger.release_binding(op.target, 2)["source"],
+                         op.ledger.release_binding(op.target, 0)["source"])
+
+    def test_missing_preserved_slot_does_not_trigger_install_or_switch(self):
+        op = self.op
+        op.finish(self.intent, self.adapter)
+        intent, adapter = op.candidate("a", 3, 1, "rollback")
+        old = op.root / intent["artifact"]["digest"]["value"]
+        (old / "rules.json").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "SLOT_CORRUPT"):
+            op.submit(intent, adapter)
+        self.assertEqual(op.starts, 2)
+        self.assertIsNone(op.ledger.lookup(request_id(intent)))
+
     def test_terminal_health_failure_allows_only_approved_return(self):
         op = self.op
         op.submit(self.intent, self.adapter)

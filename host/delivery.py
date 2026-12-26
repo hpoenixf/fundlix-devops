@@ -43,13 +43,14 @@ def binding(intent, challenge):
     return {"requestId": request_id(intent), "intentSha256": digest(intent), "challenge": challenge}
 
 
-def assess(target, intent, proof, challenge, *, current=False):
+def assess(target, intent, proof, challenge, *, activation=None):
     """Only the registered observer can supply proof. Discard its raw response."""
     expected = binding(intent, challenge)
     if intent["plan"]["kind"] == "executor":
-        need(type(proof) is dict and matches(SHA, proof.get("activationId"))
-             and (current or proof["activationId"] == expected["requestId"]), "RUNNING_ORIGIN_UNPROVEN")
-        expected["activationId"] = proof["activationId"]
+        origin = expected["requestId"] if activation is None else activation
+        need(type(proof) is dict and matches(SHA, origin) and proof.get("activationId") == origin,
+             "RUNNING_ORIGIN_UNPROVEN")
+        expected["activationId"] = origin
     need(shape(proof, set(expected) | {"matched", "checks", "terminal"})
          and all(proof[k] == v for k, v in expected.items())
          and type(proof["terminal"]) is bool and type(proof["matched"]) is bool
@@ -133,7 +134,10 @@ class Delivery:
             methods = ("apply",) if intent["operation"] == "apply" else ("install", "installed", "activate")
             need(all(callable(getattr(adapter, name, None)) for name in ("verify", "inspect", *methods)),
                  "ADAPTER_CAPABILITY_REQUIRED")
-            need(adapter.verify(intent) is True, "SOURCE_VERIFICATION_REQUIRED")
+            if self.ledger.reusable(self.target, intent):
+                need(adapter.installed(intent) is True, "PRESERVED_SLOT_REQUIRED")
+            else:
+                need(adapter.verify(intent) is True, "SOURCE_VERIFICATION_REQUIRED")
         claim = self.ledger.claim(self.target, intent, now=int(self.clock()), authority_check=self.authorize)
         if claim["disposition"] != "first-claim":
             return claim
@@ -152,6 +156,8 @@ class Delivery:
                 self._record(intent, "installed", "install-observed")
                 step = "switch"
                 self._authorized(intent)
+                if adapter.kind == "executor":
+                    checkpoint["activationId"] = self._activation(intent)
                 adapter.activate(intent, checkpoint)
             result = self.ledger.lookup(rid)
         except Exception:
@@ -169,10 +175,17 @@ class Delivery:
             (rid, -1 if limit is None else limit))
         return [json.loads(row[0]) for row in rows][::-1]
 
+    def _activation(self, intent):
+        saved = self.ledger.release_binding(self.target, intent["generation"])
+        need(saved and saved["kind"] == "executor" and matches(SHA, saved["activation"]),
+             "EXECUTOR_ORIGIN_REQUIRED")
+        return saved["activation"]
+
     def _inspect(self, intent, adapter, *, current):
         challenge = secrets.token_hex(32)
         proof = adapter.inspect(intent, challenge)
-        checks = assess(self.target, intent, proof, challenge, current=current)
+        prior = self._activation(intent) if current and adapter.kind == "executor" else None
+        checks = assess(self.target, intent, proof, challenge, activation=prior)
         evidence = dict(observedAt=int(self.clock()), receiptSha256=digest(proof),
                         checks=checks, matched=proof["matched"], terminal=proof["terminal"])
         score = proof["checks"].get("business")
