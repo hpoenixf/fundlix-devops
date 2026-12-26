@@ -146,6 +146,10 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
     readbacks = {}
     for proof in history:
         at, ref = proof["observedAt"], proof["receiptSha256"]
+        if proof.get("handoff") == "not-dispatched":
+            events.append(dict(source=source["id"], eventId=ref, correlationId=rid, at=at,
+                               component=component, phase="switch", outcome="not-dispatched",
+                               failureClass=None, binding=None))
         if "unresolvedStep" in proof:
             # Older ledgers reused the diagnostic digest across different seconds.
             event_id = digest([rid, ref, at, proof["unresolvedStep"]])

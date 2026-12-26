@@ -199,11 +199,12 @@ class Delivery:
         if evidence:
             latest = evidence[-1]
             fields = {"observedAt", "receiptSha256", "checks", "matched", "terminal"}
-            need(type(latest) is dict and fields <= set(latest) <= fields | {"businessSample", "unresolvedStep"}
+            need(type(latest) is dict and fields <= set(latest) <= fields | {"businessSample", "unresolvedStep", "handoff"}
                  and type(latest["observedAt"]) is int and matches(SHA, latest["receiptSha256"])
                  and all(type(latest[k]) is bool for k in ("matched", "terminal"))
                  and type(latest["checks"]) is dict and set(latest["checks"]) <= required_checks(self.target, intent)
                  and all(v in ("pass", "fail", "pending", "unknown") for v in latest["checks"].values())
+                 and latest.get("handoff") in (None, "not-dispatched")
                  and latest.get("unresolvedStep") in (None, "install", "switch", "configure", "migration",
                                                       "qualification", "observe"), "STATUS_EVIDENCE_INVALID")
             if "businessSample" in latest:
@@ -262,6 +263,34 @@ class Delivery:
             return self.ledger.lookup(rid)
         try:
             result = self._reconcile(row, adapter)
+        except Exception:
+            result = self._unknown(intent, "observe")
+        return dict(result, usage=self._timing(intent, "observation", start))
+
+    def confirm_no_handoff(self, rid, adapter):
+        """Close an interrupted executor attempt only on definitive supervisor evidence.
+
+        The registered supervisor must attest that this handoff was never
+        dispatched and can no longer run. Silence or a live A alone is insufficient.
+        """
+        row = self.ledger.original(self.target, rid)
+        intent = row["intent"]
+        checkpoint = self.ledger.checkpoint(self.target)
+        need(row["phase"] == "observe-only" and not row["switched"] and
+             adapter.kind == intent["plan"]["kind"] == "executor" and
+             checkpoint["generation"] == intent["generation"] and checkpoint["active"] != intent["artifact"],
+             "INTERRUPTED_EXECUTOR_REQUIRED")
+        start = time.monotonic_ns()
+        try:
+            checkpoint["activationId"] = self._activation(intent)
+            challenge = secrets.token_hex(32)
+            proof = adapter.inspect_no_handoff(intent, checkpoint, challenge)
+            expected = dict(binding(intent, challenge), handoff="not-dispatched", closed=True,
+                            runningSlot=checkpoint["active"]["digest"]["value"], activationId=checkpoint["activationId"])
+            need(type(proof) is dict and proof.get("closed") is True and proof == expected, "HANDOFF_UNCONFIRMED")
+            self._save(intent, dict(observedAt=int(self.clock()), receiptSha256=digest(proof), checks={},
+                                    matched=False, terminal=True, handoff="not-dispatched"))
+            result = self._record(intent, "blocked", "confirmed-no-continuation")
         except Exception:
             result = self._unknown(intent, "observe")
         return dict(result, usage=self._timing(intent, "observation", start))

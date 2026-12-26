@@ -27,13 +27,14 @@ def document(text):
 class Executor:
     kind = "executor"
 
-    def __init__(self, root, components, *, idle, compatible, handoff, running, review, archive):
+    def __init__(self, root, components, *, idle, compatible, handoff, running, review, archive, handoff_status=None):
         self.components = tuple(components)
         need(self.components and all(callable(f) for f in (idle, compatible, handoff, running)),
              "EXECUTOR_BINDINGS_REQUIRED")
         self.compatible, self.handoff, self.running = compatible, handoff, running
         self.review = json.loads(canonical(review))
         self.archive = archive
+        self.handoff_status = handoff_status
         self.slots = NativeSlots(root, (*self.components, "executor.json", "bindings.json"),
                                  self._validate, idle)
 
@@ -84,16 +85,29 @@ class Executor:
             need(checkpoint["previous"] == intent["artifact"], "PREVIOUS_RELEASE_UNVERIFIED")
         before, after = (a["digest"]["value"] for a in (checkpoint["active"], intent["artifact"]))
         need(self.installed(intent), "EXECUTOR_NOT_INSTALLED")
+        self._predecessor(intent, checkpoint)
+        self.slots.select_installed(before, after, reauthorize=reauthorize)
+        # The stable launcher remains outside the selected slot. Lost acknowledgement
+        # means readback only, never call it again or infer a safe reverse switch.
+        self.handoff(request_id(intent), after, intent["plan"]["policy"]["timeoutSeconds"])
+
+    def _predecessor(self, intent, checkpoint):
+        before = checkpoint["active"]["digest"]["value"]
         # Never assume an old accepted receipt still describes the running unit.
         question = binding(intent, secrets.token_hex(32))
         live = self.running(dict(question), intent["plan"]["policy"]["timeoutSeconds"])
         need(type(live) is dict and live.get("runningSlot") == before and live.get("matched") is True
              and live.get("activationId") == checkpoint["activationId"]
              and all(live.get(k) == v for k, v in question.items()), "PREDECESSOR_DRIFT")
-        self.slots.select_installed(before, after, reauthorize=reauthorize)
-        # The stable launcher remains outside the selected slot. Lost acknowledgement
-        # means readback only, never call it again or infer a safe reverse switch.
-        self.handoff(request_id(intent), after, intent["plan"]["policy"]["timeoutSeconds"])
+        need(self.slots.current() == before, "SELECTION_DRIFT")
+
+    def inspect_no_handoff(self, intent, checkpoint, challenge):
+        """Two reads under the receiver lock. No execution, selection or restart."""
+        need(callable(self.handoff_status), "SUPERVISOR_EVIDENCE_REQUIRED")
+        question = binding(intent, challenge)
+        proof = self.handoff_status(dict(question), intent["plan"]["policy"]["timeoutSeconds"])
+        self._predecessor(intent, checkpoint)
+        return proof
 
     def inspect(self, intent, challenge):
         expected = intent["artifact"]["digest"]["value"]

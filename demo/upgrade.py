@@ -159,7 +159,8 @@ def exercise(root, settings, *, save_state=None):
 
 
 def reference_view():
-    methods = [reference, Delivery.receive, Delivery.collect, Delivery.history, Delivery.status, notify, planned_target,
+    methods = [reference, Delivery.receive, Delivery.collect, Delivery.confirm_no_handoff,
+               Delivery.history, Delivery.status, notify, planned_target,
                Release.verify, Release.install, Release.installed, Release.activate, Release.inspect, Change.apply]
     return dict(targetFields=sorted(MANIFEST), plannedIntentFields=sorted(REQUEST | {"plan"}),
                 inclusivePolicyBounds=LIMITS, changeChecks=CHANGES,

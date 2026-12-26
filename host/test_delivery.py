@@ -101,6 +101,8 @@ class UpgradeTests(unittest.TestCase):
                 return None if wrong is None else {**op.running(question, timeout), **wrong}
             with patch.object(adapter, "running", faulty):
                 self.assertEqual(op.receiver.collect(self.rid, adapter)["phase"], "observe-only")
+        adapter.handoff_status = self.stopped
+        self.assertEqual(op.receiver.confirm_no_handoff(self.rid, adapter)["phase"], "observe-only")
         self.assertFalse(op.ledger.original(op.target, self.rid)["switched"])
         self.assertEqual(op.receiver.collect(self.rid, adapter)["phase"], "accepted")
         self.assertEqual(op.starts, 2)
@@ -161,6 +163,63 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(op.receiver.status(self.rid)["measuredTotal"])
         self.assertEqual(op.receive(self.intent, self.adapter)["disposition"], "readback-only")
         self.assertEqual(op.starts, 2)
+
+    def stopped(self, question, timeout):
+        return dict(question, handoff="not-dispatched", closed=True,
+                    runningSlot=self.initial["active"]["digest"]["value"],
+                    activationId=self.op.ledger.release_binding(self.op.target, 0)["activation"])
+
+    def test_no_handoff_requires_supervisor_and_independent_live_predecessor(self):
+        op, adapter = self.op, self.adapter
+        with patch.object(adapter, "running", side_effect=TimeoutError):
+            self.assertEqual(op.submit(self.intent, adapter)["phase"], "observe-only")
+        op.reopen()
+        def confirm():
+            return op.receiver.confirm_no_handoff(self.rid, adapter)["phase"]
+
+        self.assertEqual(confirm(), "observe-only")
+        for bad in ({"challenge": "stale"}, {"requestId": "f"*64}, {"handoff": "queued"},
+                    {"activationId": "e"*64}, {"closed": False}, {"closed": 1}):
+            adapter.handoff_status = lambda *args: {**self.stopped(*args), **bad}
+            self.assertEqual(confirm(), "observe-only")
+        adapter.handoff_status = self.stopped
+        with patch.object(adapter, "running", return_value={"matched": False}):
+            self.assertEqual(confirm(), "observe-only")
+        with self.assertRaisesRegex(Block, "ACTIVE_REQUEST_REQUIRES_READBACK"):
+            op.submit(*op.candidate("b", 3))
+        with patch.object(adapter, "activate") as activate, patch.object(adapter, "install") as install:
+            self.assertEqual(confirm(), "blocked")
+            activate.assert_not_called()
+            install.assert_not_called()
+        self.assertEqual(op.ledger.checkpoint(op.target), self.initial)
+        self.assertEqual(op.starts, 1)
+        op.reopen()
+        summary = op.receiver.status(self.rid)
+        self.assertEqual(summary["latestObservation"]["handoff"], "not-dispatched")
+        self.assertEqual(summary["outcome"], "confirmed-no-continuation")
+        self.assertEqual(op.receive(self.intent, adapter)["disposition"], "readback-only")
+        self.assertEqual(op.finish(*op.candidate("b", 3))["phase"], "accepted")
+        self.assertEqual(op.starts, 2)
+
+    def test_supervisor_cannot_close_wrong_selection_or_running_upgrade(self):
+        op, adapter = self.op, self.adapter
+        adapter.handoff_status = self.stopped
+        with patch.object(adapter, "handoff", side_effect=TimeoutError):
+            op.submit(self.intent, adapter)
+        self.assertEqual(op.receiver.confirm_no_handoff(self.rid, adapter)["phase"], "observe-only")
+        self.assertEqual(op.starts, 1)
+        self.assertEqual(op.ledger.checkpoint(op.target), self.initial)
+
+    def test_no_handoff_cannot_retire_a_noop(self):
+        op = self.op
+        intent, adapter = op.candidate("a", 4)
+        op.submit(intent, adapter)
+        with patch.object(adapter, "running", side_effect=TimeoutError):
+            op.receiver.collect(request_id(intent), adapter)
+        adapter.handoff_status = self.stopped
+        with self.assertRaisesRegex(Block, "INTERRUPTED_EXECUTOR_REQUIRED"):
+            op.receiver.confirm_no_handoff(request_id(intent), adapter)
+        self.assertEqual(op.receiver.collect(request_id(intent), adapter)["outcome"], "current-verified")
 
     def test_drift_before_switch_preserves_the_previous_selection(self):
         op = self.op
