@@ -2,6 +2,8 @@
 
 A reproducible **local fixture**, not an operational runner. It installs two tiny data-only archives, starts the included trusted demo worker as a real local process, checks the new service independently after activation, and rolls back exactly once to the observed prior artifact. It does not contact a provider, use credentials, touch production, or execute an archive's contents.
 
+For the full Git queue, executor upgrade, SQL, npm, Web and notification exercise start with [the delivery guide](../DELIVERY.md). The smaller worker fixture below isolates process interruption and exact rollback.
+
 ## One command
 
 ```sh
