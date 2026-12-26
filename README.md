@@ -16,7 +16,7 @@ From a reviewed checkout on Linux, use a non-root account with Python 3.12+, Nod
 python3 -I -B demo/upgrade.py
 ```
 
-Follow [installation, normal upgrades and recovery](DELIVERY.md) to trace nine synthetic requests through the Git inbox, durable claim, independent checks and original notification. The exercise covers executor replacement, a configuration change, disposable SQL, inactive npm qualification and a static Web release with exact rollback. See [candidate scope](RELEASE.md) and [#20](https://github.com/hpoenixf/fundlix-devops/issues/20).
+Follow [installation, normal upgrades and recovery](DELIVERY.md) to trace nine synthetic requests through the Git inbox, durable claim, independent checks and original notification. The exercise covers executor replacement, a configuration change, disposable SQL, inactive npm qualification and a static Web release with exact rollback. To inspect a result after shutdown, [save and reopen a receipt](DELIVERY.md#read-an-existing-request) without starting another exercise. See [candidate scope](RELEASE.md) and [#20](https://github.com/hpoenixf/fundlix-devops/issues/20).
 
 ## Optional: try the local example
 

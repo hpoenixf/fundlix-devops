@@ -7,10 +7,14 @@ Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/us
 ```sh
 git clone https://github.com/hpoenixf/fundlix-devops.git
 cd fundlix-devops
+# For the open candidate, compare FETCH_HEAD to the reviewed SHA on PR #21.
+git fetch origin pull/21/head
+git rev-parse FETCH_HEAD
+git switch --detach FETCH_HEAD
 python3 -I -B demo/upgrade.py
 ```
 
-While reviewing a PR, check out its exact head before running the last command. Expect nine JSON receipts, nine original notifications, three executor starts including enrollment and `productionQualification: false`. The test queue is a local Git branch. An in-memory API records Issue comments. All processes stop and the temporary directory is removed on exit.
+After merge, use the reviewed release revision in place of the PR ref. Expect nine JSON receipts, nine original notifications, three executor starts including enrollment and `productionQualification: false`. The test queue is a local Git branch. An in-memory API records Issue comments. All processes stop and the temporary directory is removed on exit.
 
 | Result in order | What to inspect |
 | --- | --- |
@@ -19,21 +23,36 @@ While reviewing a PR, check out its exact head before running the last command. 
 | npm tool | `qualified` describes the one inactive CLI slot. The active service stays in place. |
 | Web A → B → A | Compare transport and HTML digests. Each selection needs both HTTP bytes and a business result. |
 
-Run `python3 -I -B demo/upgrade.py --reference` to print fields, inclusive policy bounds, check sets and Python signatures from the checkout. Run `python3 -I -B demo/upgrade.py --monitor` for a fresh disposable exercise that prints the Web snapshot taken before rollback. For a **read-only** status query, use [the monitor](host/README.md#monitor-existing-receipts-and-log-sources) with existing redacted input.
+Run `python3 -I -B demo/upgrade.py --reference` to print fields, inclusive policy bounds, check sets and Python signatures from the checkout. Run `python3 -I -B demo/upgrade.py --monitor` for a fresh disposable exercise that prints the Web snapshot taken before rollback. For a read-only query after all processes stop, keep a synthetic snapshot as shown below.
+
+## Read an existing request
+
+The first command after `mktemp` runs the exercise once. It requires a **new** output directory. Save the request ID for the forward Web release. The final command can be repeated with Python alone.
+
+```sh
+work=$(mktemp -d)
+python3 -I -B demo/upgrade.py --save-state "$work/state" > "$work/report.json"
+rid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipts"][-2]["requestId"])' "$work/report.json")
+python3 -I -B host/readback.py --state "$work/state/fixture-web" --request "$rid"
+```
+
+Expect `phase=accepted`, `notification=confirmed`, `selectionState=superseded` and `selectedGeneration=2`. The Web release passed before rollback. The selected digest now points to A. For the first four requests use `fixture-receiver`. Each private directory contains only `target.json` and `ledger.sqlite3`. Keep the snapshots outside the checkout and remove the disposable directory after inspection.
+
+[Readback](host/readback.py) opens the original ledger read-only. It reports recorded facts, including the latest observation, without contacting a service or reconstructing a grant. Missing, malformed or wrong-target evidence returns a generic error. Use [the monitor](host/README.md#monitor-existing-receipts-and-log-sources) with authorized source coverage to assess freshness and identify the next safe read.
 
 ## One-time integration
 
 1. Register a [target](protocol/PROTOCOL.md) with the existing operator. Bind the stable repository ID, receiver, authority, environment, permitted operations and checks. Keep the source resolver, admission policy, credential references, launcher, locks, ledger and history outside selectable slots. Only authorized operators can change those bindings.
-2. Verify the installed baseline by direct observation. The [executor adapter](host/executor.py) uses a separate enrollment grant for an already running baseline. The caller supplies the approved component profile, compatibility checks, idle check, handoff and independent running observer. Enrollment reads and records A. The disposable [setup](demo/receiver.py) creates A solely for this exercise.
+2. Verify the installed baseline by direct observation. The [executor adapter](host/executor.py) uses a separate enrollment grant for an already running baseline. The caller supplies the approved component profile, compatibility checks, idle check, handoff and independent running observer. Launch the approved A with its original enrollment ID. Enrollment observes that ID and saves the verified source and active checkpoint together. The disposable [setup](demo/receiver.py) creates A solely for this exercise.
 3. Retain the existing registration job, serialized pull receiver and notifier. Use one ledger for the protected scope. A target has one unresolved claim at a time, including configuration and migration. If the target lacks a verified baseline or an approved observer, complete that binding before admitting changes.
 
 ## Normal upgrade
 
 1. The protected resolver verifies source repository, exact revision, native build/run/attempt and immutable asset. Bind the independent review digest, transport digest, verified inner identity and current generation into the [planned intent](protocol/PROTOCOL.md#planned-operations). A public Issue cannot grant permission.
 2. Persist the exact approved intent and permitted input bytes privately. Put only `reference(intent)` in the existing request packet and exit. Reuse verified inputs by immutable identity. CI has no sleep or status loop.
-3. The existing [queue relay](host/receiver_queue.py) fetches the packet. Under the original lock, resolve the protected grant and installed adapter. Call `Delivery.receive(packet, intent, adapter)` once. Only the first claim can perform effects. A release installs to the inactive slot and confirms installation before selection. A same-version request still needs fresh evidence.
+3. The existing [queue relay](host/receiver_queue.py) fetches the packet. Under the original lock, resolve the protected grant and installed adapter. Call `Delivery.receive(packet, intent, adapter)` once. Only the first claim can perform effects. A release installs to the inactive slot and confirms installation before selection. The executor rechecks authorization after the predecessor and idle probes and again before handoff. A same-version request still needs fresh evidence against the recorded activation origin. Exact no-ops and returns may reuse the saved source pins after verifying the preserved slot.
 4. On the existing observer callback, call `Delivery.collect(request_id, adapter)`. It reopens the frozen plan and can persist observations only. Require the requested identity, new challenge, complete check set and an observed outcome. For an executor change also verify the running process started for that exact request. Terminal calls reuse the durable result.
-5. Use `ledger.lookup(request_id)`, `Delivery.history(request_id)` and [planned_target](host/monitor_adapters.py) for protected reads. Pass the latter into `monitor` with trusted source coverage and timestamps. Use short lowercase aliases for the projected names. Notify the authenticated original Issue with `notify` after settlement. Resolve uncertain notifications against existing comments.
+5. Use `Delivery.status(request_id)`, `Delivery.history(request_id, limit=50)` and [planned_target](host/monitor_adapters.py) for protected reads. Pass the latter into `monitor` with trusted source coverage and timestamps. Use short lowercase aliases for the projected names. Notify the authenticated original Issue with `notify` after settlement. The receiver reserves the single send before posting. If acknowledgement is lost, reconcile only against the original Issue, notifier, marker and exact comment body. A stale comment count cannot permit a second post.
 
 [Runnable integration](demo/upgrade.py) supplies synthetic grants in place of a real trusted resolver. Keep every adapter, URI, program path and access grant under operator control. Retain the target lock while validating authorization and performing effects. The fixtures provide no general remote execution interface.
 
@@ -61,7 +80,7 @@ PY
 python3 -I -B demo/upgrade.py --policy "$work/policy.json"
 ```
 
-Review changes before registering the next intent. The optional check adds a requirement. The business threshold compares integer passed/total counts, with a positive denominator. Attempts bound pending observations per collection. Only reads can repeat. Timeouts bound adapter calls alongside existing adapter-specific safety ceilings. Freshness applies to mutable observations. The CLI reports measured receiver milliseconds separately for execution and collection. Estimated cost uses the configured rate in millionths of one operator-selected currency per second. The per-invocation budget is advisory. Actual charges remain null unless an independent billing record is supplied to `usage`. No bill savings are inferred.
+Review changes before registering the next intent. The optional check adds a requirement. The business threshold compares integer passed/total counts, with a positive denominator. Attempts bound pending observations per collection. Only reads can repeat. Timeouts bound adapter calls alongside existing adapter-specific safety ceilings. Freshness applies to mutable observations. The CLI reports measured receiver milliseconds separately for execution and collection. Estimated cost uses the configured rate in millionths of one operator-selected currency per second. Compare each invocation and the recorded request total to the advisory budget. The latter sums persisted execution and observation times across collections. It excludes waiting between callbacks, notifications, read-only replays and missing measurements. Actual charges remain null unless an independent billing record is supplied to `usage`. No bill savings are inferred.
 
 ## When a step stops
 
@@ -69,6 +88,9 @@ Review changes before registering the next intent. The optional check adds a req
 | --- | --- |
 | Rejected before claim | Check the registered source, target, grant, time window and bytes. Resolve any origin conflict against the original intent. |
 | Installed, interrupted, conflicting or unknown | Keep the claim. Inspect the original supervisor, selection, exact process and independent response. Resume collection on that request only. A missing supervisor or conflicting state requires operator reconciliation. |
+| Executor stopped before handoff | With the original lock held, use `Delivery.confirm_no_handoff` only if the installed supervisor can prove the exact handoff was never dispatched and cannot continue. Recheck A independently. A confirmed block permits a **new** authorized origin. Missing proof keeps the claim. |
+| Original notification unknown | Read the original authenticated comment history. An incomplete page or a reservation without a matching post requires operator reconciliation. Keep the accepted result separate. |
+| Older release still within freshness window | Inspect the selected generation. A pending replacement can leave current identity unconfirmed. A later generation supersedes the old checks even if identical bytes return. |
 | Health passes, business fails | Inspect the failed check and evidence digest. Only confirmed terminal failure closes the claim. A switched unaccepted candidate blocks another forward release. |
 | Safe return requested | Verify compatibility, idle state, previous accepted slot and generation. Obtain a new exact rollback grant. Reselect the preserved slot and collect fresh acceptance. A second reverse switch is ineligible. |
 | Stale or missing coverage | Read the original source or refresh just the mutable probe. Historical verification stays distinct. Timeline events never authorize a change. |

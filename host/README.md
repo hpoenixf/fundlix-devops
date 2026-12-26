@@ -8,6 +8,10 @@ The notifier checks the original Issue and the bound host result under its exist
 
 [Follow a planned request from registration to acceptance](../DELIVERY.md#normal-upgrade). The [delivery bridge](delivery.py) composes the same ledger, original receiver and notifier. Its [executor adapter](executor.py) adds exact component and binding verification, pre-switch running identity and post-switch observation to the native slot primitive below. Configuration and migrations share the original target claim. Use [planned_target](monitor_adapters.py) to bind observer history to the existing monitor. Its readbacks include source coverage, related event IDs, original receipt and per-step recovery action.
 
+[Query a protected snapshot](../DELIVERY.md#read-an-existing-request) with the standard library after the receiver has exited. `Delivery.status` returns the original phase, last redacted observation, ledger selection, notification status and recorded usage. `planned_target` keeps the newest 512 events, marks truncated source coverage partial and preserves the latest independent checks. Historical events stay visible when a newer generation supersedes a release. Alias collisions are mapped to unused `check-N` names.
+
+For a release adapter, `activate(intent, checkpoint, *, reauthorize)` must call the trusted grant check immediately before selection. The native executor checks again while still idle before handing off. A refusal there restores and rereads the previous selector. After any attempted handoff, use independent observation only. For a confirmed pre-handoff cancellation, the optional installed `handoff_status(question, timeout)` must return the exact request ID, intent digest and challenge from the question, plus `handoff="not-dispatched"`, `closed=true`, previous `runningSlot` and `activationId`. The supervisor must authoritatively rule out queued or future continuation. The adapter also probes the running predecessor and checks its selection. Never infer this response from absence in a log.
+
 ## Existing non-root receiver: install or roll back its inactive module set
 
 Use `native_slots.NativeSlots` **only** when the enrolled consumer already owns a private directory, its existing lock serializes all writers, and it can independently inspect the idle target. The installed profile supplies the exact module filenames and two local callbacks: `inspect_files(files)` checks compatibility **without executing the module**, and `verify_idle()` checks that the actual service is idle and bound to this selector. Both return None on success and raise on rejection; other return values are refused. Never derive these functions, the directory, or the accepted predecessor from a request. For a root-only or unbound target, stop; this library does not enroll a user or change service permissions.
@@ -150,7 +154,7 @@ progress = delivery_progress(registered_steps, verified_readbacks, now=now_secon
 # Reads only; no decision to install, deploy, test, send or publish.
 ```
 
-The summary retains each step's pass/fail/pending/unknown/missing/stale/conflict and only
+The summary retains each step's pass/fail/pending/unknown/missing/stale/conflict/superseded and only
 the exact registered request/revision/artifact digest, known evidence digest, original observation
 time and result. The first unresolved item names a readback or failure to inspect, not an
 instruction to replay. Refresh only the stale independent mutable observation. A historical

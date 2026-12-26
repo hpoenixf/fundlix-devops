@@ -16,6 +16,10 @@ Application and executor kinds support deploy and rollback. A planned deploy mat
 
 Observers receive a fresh challenge bound to request ID and intent digest. They report exact identity match, individual checks and whether a failure is conclusively terminal. An executor handoff must also prove the original activation ID. Keep observations and diagnostic history in protected storage. Only exact passing evidence can settle success. See [recovery and compatibility](../DELIVERY.md#when-a-step-stops).
 
+A planned release binds the accepted source identity (kind, artifact, review and transport pins) and activation origin to its target generation. Baseline enrollment reserves its origin. A switch appends its new binding in the same transaction as the generation change. A verified no-op keeps the previous activation ID. An authorized rollback reuses the preserved source and assigns the return request's own activation ID. An old receipt alone cannot supply missing bindings.
+
+The protected `delivery-status@1` readback keeps the original outcome separate from ledger selection. `current` refers to a matching selected generation, `superseded` to a later generation, `unconfirmed` to an unproven selection and `independent` to an apply-only change. Check freshness and actual running identity independently. Notification state is `unrecorded`, `unknown` or `confirmed`. None of these fields grants permission for another effect.
+
 ## State and safe retries
 
 - Persist first claim and target exclusivity atomically before external dispatch. Use one authority, one state lane per target. Native event namespace includes the controlling repository. Identical original intent returns a **readback-only** disposition even after its admission deadline. Same origin with altered meaning blocks. Revocation gates are resolved from trusted evidence. Missing/unknown outcome holds the target claim, survives restart and never redispatches; an independent, exact observation can settle it. A native workflow concurrency group is useful but is not the authority across manual/recovery paths.
