@@ -5,6 +5,8 @@ from .deploy_protocol import Block, need, shape, matches, SHA, artifact
 # These are read-only status rows for an existing trusted adapter, not a new
 # authorization, receipt-ingestion, or release-gating protocol. The caller
 # must independently authenticate each producer and the original registration.
+# Sixteen target checks, optional diagnostics and the original settlement.
+MAX_READBACKS = 18
 _PROGRESS_STEP = {"name", "requestId", "manifestDigest", "artifact", "maximumAgeSeconds"}
 _PROGRESS_OBSERVATION = {"requestId", "manifestDigest", "artifact", "receiptSha256", "observedAt", "outcome"}
 _PROGRESS_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
@@ -29,7 +31,7 @@ def delivery_progress(registered_steps, readbacks, *, now):
     exact original evidence. Raw receipt content and private bindings are not
     echoed; this remains a protected operator-side projection by default.
     """
-    need(type(registered_steps) is list and 0 < len(registered_steps) <= 16
+    need(type(registered_steps) is list and 0 < len(registered_steps) <= MAX_READBACKS
          and type(readbacks) is dict and _timestamp(now), "PROGRESS_INPUT_INVALID")
     names, source = [], None
     for expected in registered_steps:

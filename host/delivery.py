@@ -108,9 +108,12 @@ class Delivery:
         current = self.ledger.lookup(request_id(intent))
         if step:
             # This is a local diagnostic, never an acceptance observation.
-            self._save(intent, dict(observedAt=int(self.clock()), unresolvedStep=step, checks={},
-                                    matched=False, terminal=False,
-                                    receiptSha256=digest([current, step, "unconfirmed"])))
+            at = int(self.clock())
+            # Persist an occurrence identity, including when two attempts time out
+            # in the same second. Re-rendering never mints a new identity.
+            ref = digest([current, step, at, secrets.token_hex(16)])
+            self._save(intent, dict(observedAt=at, unresolvedStep=step, checks={},
+                                    matched=False, terminal=False, receiptSha256=ref))
         if current["phase"] not in ("observe-only", "accepted", "blocked"):
             return self._record(intent, "observe-only", "unconfirmed")
         return current
@@ -157,10 +160,14 @@ class Delivery:
         return dict(result, disposition="first-claim",
                     usage=usage(intent["plan"]["policy"], (time.monotonic_ns()-start)//1_000_000))
 
-    def history(self, rid):
+    def history(self, rid, *, limit=None):
+        """Read a bounded tail in durable insertion order, including equal timestamps."""
         self.ledger.original(self.target, rid)
-        return [json.loads(row[0]) for row in self.ledger.db.execute(
-            "SELECT evidence FROM observations WHERE request=? ORDER BY rowid", (rid,))]
+        need(limit is None or type(limit) is int and limit > 0, "HISTORY_LIMIT_INVALID")
+        rows = self.ledger.db.execute(
+            "SELECT evidence FROM observations WHERE request=? ORDER BY rowid DESC LIMIT ?",
+            (rid, -1 if limit is None else limit))
+        return [json.loads(row[0]) for row in rows][::-1]
 
     def _inspect(self, intent, adapter, *, current):
         challenge = secrets.token_hex(32)

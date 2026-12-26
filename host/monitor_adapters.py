@@ -1,9 +1,10 @@
 """Adapters for existing native observers, not a log parser or trust provider."""
+from collections import deque
 from datetime import datetime, timezone
 
-from host.monitor_center import ALIAS, timestamp
+from host.monitor_center import ALIAS, MAX_EVENTS, timestamp
 from host.native_stage_receipt import bound_projection, ReceiptError
-from protocol.deploy_protocol import Block, SHA, artifact, digest, matches, need, shape
+from protocol.deploy_protocol import Block, SHA, artifact, digest, matches, need, required_checks, shape
 
 ERROR = "MONITOR_ADAPTER_INPUT_INVALID"
 
@@ -92,7 +93,7 @@ def suite_status_events(report, *, source, environment, now):
              and matches(SHA, r["requestId"]) and r["requestId"] not in requests
              and type(r["issue"]) is int and r["issue"] > 0 and r["environment"] == environment
              and type(r["operation"]) is str and r["operation"] in OPS_PHASES
-             and type(r["history"]) is list and 0 < len(r["history"]) <= 512
+             and type(r["history"]) is list and 0 < len(r["history"]) <= MAX_EVENTS
              and r["retryAuthorized"] is False, ERROR)
         requests.add(r["requestId"])
         for row in r["history"]:
@@ -105,7 +106,7 @@ def suite_status_events(report, *, source, environment, now):
                            "correlationId": r["requestId"], "at": at, "component": "control", "phase": OPS_PHASES[r["operation"]],
                            "outcome": outcome, "failureClass": "unknown" if outcome in ("fail", "blocked", "unknown") else None,
                            "binding": None})
-            need(len(events) <= 512, ERROR)
+            need(len(events) <= MAX_EVENTS, ERROR)
         need(r["status"] == r["history"][-1]["status"], ERROR)
     return events
 
@@ -116,8 +117,6 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
     Return monitor input, not authority. Keep the original observer timestamps.
     The caller supplies independently verified source coverage and access scope.
     """
-    from protocol.deploy_protocol import required_checks
-
     target = receiver.target
     row = receiver.ledger.original(target, rid)
     intent = row["intent"]
@@ -126,40 +125,52 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
     kind = plan["kind"]
     stage = {"configuration": "configure", "qualification": "qualification", "migration": "migration"}
     mutable = kind != "qualification"
-    steps, readbacks, events = [], {}, []
     identity = dict(requestId=rid, manifestDigest=intent["manifestDigest"], artifact=intent["artifact"])
-    names = required_checks(target, intent)
-    need("original-receipt" not in names and len(names) < 16, ERROR)
-    history = receiver.history(rid)
-    for name in sorted(names):
-        phase = stage.get(kind, name if name in {"health", "capability"} else "acceptance")
-        age = plan["policy"]["freshnessSeconds"] if mutable else None
-        steps.append(dict(registration=dict(identity, name=name, maximumAgeSeconds=age),
-                          component=component, phase=phase, source=source["id"]))
-        for proof in history:
-            if name not in proof["checks"]:
-                continue
-            status = proof["checks"][name] if proof["matched"] else "unknown"
-            at, ref = proof["observedAt"], proof["receiptSha256"]
-            events.append(dict(source=source["id"], eventId=digest([ref, name]), correlationId=rid, at=at,
-                               component=component, phase=phase, outcome=status,
-                               failureClass="unknown" if status in ("unknown", "fail") else None,
-                               binding=dict(identity, step=name)))
-            if proof is history[-1]:
-                readbacks[name] = dict(source=source["id"], observation=dict(
-                    identity, receiptSha256=ref, observedAt=at, outcome=status))
-    # A passing probe alone cannot settle an interrupted operation.
+    names = sorted(required_checks(target, intent))
+    # Preserve the monitor's restricted alias grammar even for legacy check IDs.
+    aliases = {n: n for n in names if matches(ALIAS, n) and n != "original-receipt"}
+    for name in names:
+        if name not in aliases:
+            aliases[name] = next(f"check-{i}" for i in range(len(names)+1) if f"check-{i}" not in aliases.values())
+    phases = {n: stage.get(kind, n if n in {"health", "capability"} else "acceptance") for n in names}
+    age = plan["policy"]["freshnessSeconds"] if mutable else None
+    steps = [dict(registration=dict(identity, name=aliases[n], maximumAgeSeconds=age),
+                  component=component, phase=phases[n], source=source["id"]) for n in names]
     steps.append(dict(registration=dict(identity, name="original-receipt", maximumAgeSeconds=None),
                       component=component, phase="delivery", source=source["id"]))
-    for entry in history:
-        if "unresolvedStep" in entry:
-            events.append(dict(source=source["id"], eventId=entry["receiptSha256"], correlationId=rid,
-                               at=entry["observedAt"], component=component, phase=entry["unresolvedStep"],
+
+    # Bound the SQLite read and the fan-out independently. Iterating by observation
+    # keeps the newest evidence for every check even when one check is very busy.
+    history = receiver.history(rid, limit=MAX_EVENTS + 1)
+    events = deque(maxlen=MAX_EVENTS + 1)
+    readbacks = {}
+    for proof in history:
+        at, ref = proof["observedAt"], proof["receiptSha256"]
+        if "unresolvedStep" in proof:
+            # Older ledgers reused the diagnostic digest across different seconds.
+            event_id = digest([rid, ref, at, proof["unresolvedStep"]])
+            events.append(dict(source=source["id"], eventId=event_id, correlationId=rid, at=at,
+                               component=component, phase=proof["unresolvedStep"],
                                outcome="unknown", failureClass="unknown", binding=None))
+        for name, outcome in proof["checks"].items():
+            alias = aliases[name]
+            status = outcome if proof["matched"] else "unknown"
+            events.append(dict(source=source["id"], eventId=digest([ref, alias]), correlationId=rid, at=at,
+                               component=component, phase=phases[name], outcome=status,
+                               failureClass="unknown" if status in ("unknown", "fail") else None,
+                               binding=dict(identity, step=alias)))
+            if proof is history[-1]:
+                readbacks[alias] = dict(source=source["id"], observation=dict(
+                    identity, receiptSha256=ref, observedAt=at, outcome=status))
+    if len(history) > MAX_EVENTS or len(events) > MAX_EVENTS:
+        if source["availability"] == "available":
+            source = dict(source, availability="partial")
+    # A passing probe alone cannot settle an interrupted operation.
     if history:
         outcome = {"accepted": "pass", "blocked": "fail", "observe-only": "unknown"}.get(row["phase"], "pending")
-        saved = receiver.ledger.lookup(rid)
+        saved = {k: row[k] for k in ("requestId", "phase", "outcome")}
         readbacks["original-receipt"] = dict(source=source["id"], observation=dict(
             identity, receiptSha256=digest(saved), observedAt=history[-1]["observedAt"], outcome=outcome))
     return dict(application=application, environment=target["environment"], target=target["target"],
-                candidateVersion=candidate_version, steps=steps, readbacks=readbacks, sources=[source], events=events)
+                candidateVersion=candidate_version, steps=steps, readbacks=readbacks, sources=[source],
+                events=list(events)[-MAX_EVENTS:])

@@ -11,7 +11,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from protocol.deploy_protocol import Block, need, shape, matches
-from protocol.readback_progress import delivery_progress
+from protocol.readback_progress import MAX_READBACKS, delivery_progress
 
 ALIAS = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -27,6 +27,7 @@ FAILURE_CLASSES = {"configuration", "identity", "artifact", "installation", "act
                    "runtime", "dependency", "permission", "timeout", "delivery", "unknown"}
 SOURCE_KINDS = {"workflow", "host", "scheduler", "monitor", "other"}
 AVAILABILITY = {"available", "partial", "unavailable", "unknown"}
+MAX_EVENTS = 512
 MAX_BYTES = 2 * 1024 * 1024
 ERROR = "MONITOR_INPUT_INVALID"
 
@@ -78,9 +79,9 @@ def project_target(value, window, now):
          and all(matches(ALIAS, value[k]) for k in ("application", "environment", "target"))
          and (value["candidateVersion"] is None or matches(VERSION, value["candidateVersion"]))
          and type(value["sources"]) is list and 0 < len(value["sources"]) <= 32
-         and type(value["steps"]) is list and len(value["steps"]) <= 16
+         and type(value["steps"]) is list and len(value["steps"]) <= MAX_READBACKS
          and type(value["readbacks"]) is dict and type(value["events"]) is list
-         and len(value["events"]) <= 512, ERROR)
+         and len(value["events"]) <= MAX_EVENTS, ERROR)
     sources = {}
     for source in value["sources"]:
         row = source_row(source, window, now)
