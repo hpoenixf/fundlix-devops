@@ -18,11 +18,11 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
-PHASES = {"register", "verify", "preflight", "configure", "install", "stop", "switch", "start",
+PHASES = {"register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
           "health", "acceptance", "evaluate", "publish", "rollback", "recover", "schedule",
           "model", "generation", "delivery", "monitor", "unknown"}
 OUTCOMES = {"queued", "claimed", "running", "pass", "fail", "blocked", "unknown", "pending",
-            "no-claim", "skipped", "not-attempted", "not-dispatched", "attempted-unknown", "relay-accepted"}
+            "no-claim", "skipped", "expired", "not-attempted", "not-dispatched", "attempted-unknown", "relay-accepted"}
 FAILURE_CLASSES = {"configuration", "identity", "artifact", "installation", "activation",
                    "runtime", "dependency", "permission", "timeout", "delivery", "unknown"}
 SOURCE_KINDS = {"workflow", "host", "scheduler", "monitor", "other"}
@@ -242,7 +242,9 @@ def reject_constant(_):
 def main():
     parser = argparse.ArgumentParser(description="Display already-redacted local delivery observations; no operation is dispatched.")
     parser.add_argument("--input", required=True, type=Path, help="protected sanitized JSON, not a raw log")
-    parser.add_argument("--json", action="store_true", help="emit the same projection as machine-readable JSON")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true", help="emit the same projection as machine-readable JSON")
+    formats.add_argument("--html", action="store_true", help="emit a self-contained protected HTML view (no scripts or remote resources)")
     args = parser.parse_args()
     try:
         with args.input.open("rb") as stream:
@@ -250,7 +252,11 @@ def main():
         need(len(raw) <= MAX_BYTES, ERROR)
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
         view = monitor(value, now=int(time.time()))
-        print(json.dumps(view, ensure_ascii=True, indent=2) if args.json else render(view), end="\n" if args.json else "")
+        if args.html:
+            from host.monitor_html import render_html
+            print(render_html(view), end="")
+        else:
+            print(json.dumps(view, ensure_ascii=True, indent=2) if args.json else render(view), end="\n" if args.json else "")
     except (OSError, ValueError, RecursionError, TypeError):
         # Never echo file names, raw observations, or provider diagnostics.
         print(ERROR, file=sys.stderr)
