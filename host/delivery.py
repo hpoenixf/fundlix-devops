@@ -5,10 +5,11 @@ The inbox is an untrusted reference. A retry never reopens the write path.
 """
 import json
 import secrets
+import sqlite3
 import time
 from typing import Protocol
 
-from protocol.deploy_protocol import (SHA, canonical, digest, manifest, matches, need, policy,
+from protocol.deploy_protocol import (SHA, artifact, canonical, digest, manifest, matches, need, policy,
                                       required_checks, shape, validate_request)
 
 
@@ -163,8 +164,60 @@ class Delivery:
         except Exception:
             # Never retry an effect on a lost response or leak adapter diagnostics.
             result = dict(self._unknown(intent, step), unresolvedStep=step)
-        return dict(result, disposition="first-claim",
-                    usage=usage(intent["plan"]["policy"], (time.monotonic_ns()-start)//1_000_000))
+        return dict(result, disposition="first-claim", usage=self._timing(intent, "execution", start))
+
+    def _timing(self, intent, stage, start):
+        elapsed = (time.monotonic_ns() - start) // 1_000_000
+        measured = usage(intent["plan"]["policy"], elapsed)
+        try:
+            self.ledger.db.execute("""INSERT INTO receiver_timing VALUES (?,?,1,?)
+                ON CONFLICT(request,stage) DO UPDATE SET calls=calls+1, elapsed_ms=elapsed_ms+excluded.elapsed_ms""",
+                (request_id(intent), stage, elapsed))
+        except sqlite3.Error:
+            # A missing metric cannot undo a committed operation.
+            measured["recording"] = "unconfirmed"
+        return measured
+
+    def status(self, rid):
+        """Read original settlement, current ledger selection and measured totals independently."""
+        record = self.ledger.original(self.target, rid)
+        intent = record["intent"]
+        need(reference(intent)["requestId"] == rid and intent["target"] == self.target["target"]
+             and record["phase"] in ("claimed", "installed", "switched", "observe-only", "accepted", "blocked")
+             and record["outcome"] in (None, "install-observed", "active-observed", "unconfirmed",
+                                       "change-verified", "current-verified", "checks-passed", "confirmed-no-continuation"),
+             "STATUS_BINDING_INVALID")
+        plan = intent["plan"]
+        selected = self.ledger.checkpoint(self.target)
+        artifact(selected["active"])
+        stages = {r["stage"]: dict(calls=r["calls"], elapsedMs=r["elapsed_ms"]) for r in self.ledger.db.execute(
+            "SELECT stage,calls,elapsed_ms FROM receiver_timing WHERE request=?", (rid,))}
+        need(set(stages) <= {"execution", "observation"} and all(type(s["calls"]) is int and s["calls"] > 0
+             and type(s["elapsedMs"]) is int and s["elapsedMs"] >= 0 for s in stages.values()), "STATUS_TIMING_INVALID")
+        total = sum(r["elapsedMs"] for r in stages.values())
+        evidence = self.history(rid, limit=1)
+        if evidence:
+            latest = evidence[-1]
+            fields = {"observedAt", "receiptSha256", "checks", "matched", "terminal"}
+            need(type(latest) is dict and fields <= set(latest) <= fields | {"businessSample", "unresolvedStep"}
+                 and type(latest["observedAt"]) is int and matches(SHA, latest["receiptSha256"])
+                 and all(type(latest[k]) is bool for k in ("matched", "terminal"))
+                 and type(latest["checks"]) is dict and set(latest["checks"]) <= required_checks(self.target, intent)
+                 and all(v in ("pass", "fail", "pending", "unknown") for v in latest["checks"].values())
+                 and latest.get("unresolvedStep") in (None, "install", "switch", "configure", "migration",
+                                                      "qualification", "observe"), "STATUS_EVIDENCE_INVALID")
+            if "businessSample" in latest:
+                sample = latest["businessSample"]
+                need(shape(sample, {"passed", "total", "minimumPassPercent"})
+                     and all(type(x) is int for x in sample.values()), "STATUS_EVIDENCE_INVALID")
+        return dict(schema="delivery-status@1", requestId=rid, kind=plan["kind"], operation=intent["operation"],
+                    phase=record["phase"], outcome=record["outcome"], installationObserved=record["installed"],
+                    switchObserved=record["switched"], generation=intent["generation"],
+                    selectedGeneration=selected["generation"], selectedArtifactSha256=selected["active"]["digest"]["value"],
+                    artifactSha256=intent["artifact"]["digest"]["value"], policySha256=policy(plan["policy"]),
+                    notification=self.notification_status(rid), latestObservation=evidence[-1] if evidence else None,
+                    measuredStages=stages, measuredTotal=usage(plan["policy"], total) if stages else None,
+                    authorizesMutation=False)
 
     def history(self, rid, *, limit=None):
         """Read a bounded tail in durable insertion order, including equal timestamps."""
@@ -207,12 +260,11 @@ class Delivery:
         need("plan" in intent and adapter.kind == intent["plan"]["kind"], "ADAPTER_MISMATCH")
         if row["phase"] in ("accepted", "blocked"):
             return self.ledger.lookup(rid)
-        settings = intent["plan"]["policy"]
         try:
             result = self._reconcile(row, adapter)
         except Exception:
             result = self._unknown(intent, "observe")
-        return dict(result, usage=usage(settings, (time.monotonic_ns()-start)//1_000_000))
+        return dict(result, usage=self._timing(intent, "observation", start))
 
     def _reconcile(self, row, adapter):
         intent = row["intent"]

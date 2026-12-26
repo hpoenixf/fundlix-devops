@@ -4,6 +4,7 @@ from contextlib import closing
 import inspect
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -94,8 +95,26 @@ def change(operator, event, settings, value, adapter):
     return intent, adapter
 
 
-def exercise(root, settings):
+def snapshot(operator, folder):
+    """Explicit opt-in export of synthetic evidence only. Never copy executable slots."""
+    if folder is None:
+        return
+    state = folder / operator.target["target"]
+    state.mkdir(mode=0o700)
+    path = state / "target.json"
+    with path.open("xb") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(canonical(operator.target).encode())
+    database = state / "ledger.sqlite3"
+    database.touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(database)) as copy:
+        operator.ledger.db.backup(copy)
+
+
+def exercise(root, settings, *, save_state=None):
     policy(settings)
+    if save_state is not None:
+        save_state.mkdir(mode=0o700)
     queue = LocalQueue(root)
     results = []
     executor, website = root/"executor", root/"website"
@@ -110,6 +129,7 @@ def exercise(root, settings):
         need(op.starts == 3 and op.ledger.checkpoint(op.target) == dict(before, generation=2),
              "EXECUTOR_RECOVERY_UNPROVEN")
         starts = op.starts
+        snapshot(op, save_state)
 
     with closing(WebFixture(website, settings)) as web, closing(SyntheticSQLite()) as db:
         web.enroll()
@@ -132,13 +152,14 @@ def exercise(root, settings):
         need(view["targets"][0]["progress"]["allCurrentAndPassing"], "READBACK_UNPROVEN")
         results.append(deliver(queue, web, *web.candidate("a", 15, 1, "rollback")))
         need(web.ledger.checkpoint(web.target) == dict(baseline, generation=2), "WEB_RECOVERY_UNPROVEN")
+        snapshot(web, save_state)
     return dict(schema="delivery-exercise@1", synthetic=True, productionQualification=False,
                 executorStarts=starts, originalNotifications=len(queue.comments),
                 policySha256=policy(settings), receipts=results), view
 
 
 def reference_view():
-    methods = [reference, Delivery.receive, Delivery.collect, Delivery.history, notify, planned_target,
+    methods = [reference, Delivery.receive, Delivery.collect, Delivery.history, Delivery.status, notify, planned_target,
                Release.verify, Release.install, Release.installed, Release.activate, Release.inspect, Change.apply]
     return dict(targetFields=sorted(MANIFEST), plannedIntentFields=sorted(REQUEST | {"plan"}),
                 inclusivePolicyBounds=LIMITS, changeChecks=CHANGES,
@@ -149,6 +170,7 @@ def reference_view():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, default=HERE / "examples/policy.json")
+    parser.add_argument("--save-state", type=Path, help="save synthetic readback snapshots in a new private directory")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
@@ -158,7 +180,7 @@ def main():
         return 0
     try:
         with tempfile.TemporaryDirectory() as folder:
-            summary, view = exercise(Path(folder).resolve(), config_json(args.policy))
+            summary, view = exercise(Path(folder).resolve(), config_json(args.policy), save_state=args.save_state)
         print(json.dumps(view if args.monitor else summary, indent=2))
     except Exception as exc:
         from protocol.deploy_protocol import Block

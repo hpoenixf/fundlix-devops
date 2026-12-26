@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from pathlib import Path
 from contextlib import contextmanager
 
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -120,11 +121,17 @@ def release_source(intent):
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         # Caller provides a private local state path. SDK/remote adapters are deliberately out of scope.
-        self.db = sqlite3.connect(path, timeout=2, isolation_level=None)
+        name = Path(path).as_uri() + "?mode=ro" if read_only else path
+        self.db = sqlite3.connect(name, uri=read_only, timeout=2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            if read_only:
+                self.db.execute("PRAGMA query_only=ON")
+                self.db.execute("BEGIN")  # One coherent snapshot, no bootstrap or schema changes.
+                need(self.db.execute("PRAGMA user_version").fetchone()[0] == 2, "VERSIONED_LEDGER_REQUIRED")
+                return
             with self.write():
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
                 existing = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
@@ -147,6 +154,9 @@ class Ledger:
                 self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS activation_origin ON release_bindings(activation)")
                 self.db.execute("""CREATE TABLE IF NOT EXISTS notifications (
                     request TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, confirmed INTEGER NOT NULL)""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS receiver_timing (
+                    request TEXT NOT NULL, stage TEXT NOT NULL, calls INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL,
+                    PRIMARY KEY(request, stage))""")
                 self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()

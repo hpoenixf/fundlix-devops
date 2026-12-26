@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -32,9 +33,12 @@ class ExerciseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "policy.json"
             path.write_text(json.dumps(dict(DEFAULT_POLICY, timeoutSeconds=20, optionalChecks=["diagnostics"])))
-            result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "demo/upgrade.py"), "--policy", str(path)],
-                                    cwd=work, capture_output=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
+            snapshots = Path(work) / "saved"
+            result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "demo/upgrade.py"), "--policy", str(path),
+                                     "--save-state", str(snapshots)], cwd=work, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipts = json.loads(result.stdout)["receipts"]
+            self.check_cold_status(snapshots, receipts)
         report = json.loads(result.stdout)
         self.assertTrue(report["synthetic"])
         self.assertFalse(report["productionQualification"])
@@ -49,6 +53,40 @@ class ExerciseTests(unittest.TestCase):
         self.assertNotEqual(rows[7]["transportSha256"], rows[7]["artifactSha256"])
         self.assertEqual(rows[7]["checks"], {"diagnostics": "pass", "health": "pass", "business": "pass"})
         self.assertTrue(all(r["execution"]["billedMicros"] is None for r in rows))
+
+    def check_cold_status(self, snapshots, receipts):
+        before = {f: f.read_bytes() for f in snapshots.rglob("*") if f.is_file()}
+        self.assertEqual(len(before), 4)
+        for i, receipt in enumerate(receipts):
+            state = snapshots / ("fixture-receiver" if i < 4 else "fixture-web")
+            # No Git, node, npm, worker, server, configuration file or original transport.
+            args = [sys.executable, "-I", "-B", str(ROOT / "host/readback.py"), "--state",
+                    str(state), "--request", receipt["requestId"]]
+            read = subprocess.run(args, cwd=snapshots, env={"PATH": ""}, capture_output=True, check=True, timeout=5)
+            report = json.loads(read.stdout)
+            self.assertEqual(report["phase"], "accepted")
+            self.assertEqual(report["notification"], "confirmed")
+            self.assertEqual(report["latestObservation"]["checks"], receipt["checks"])
+            self.assertEqual(report["measuredTotal"]["elapsedMs"],
+                             receipt["execution"]["elapsedMs"] + receipt["observation"]["elapsedMs"])
+            self.assertEqual(report["measuredStages"]["execution"]["calls"], 1)
+            self.assertFalse(report["authorizesMutation"])
+            self.assertIsNone(report["measuredTotal"]["billedMicros"])
+            if i == 7:
+                self.assertNotEqual(report["selectedArtifactSha256"], report["artifactSha256"])
+                self.assertEqual(report["selectedGeneration"], 2)
+        self.assertEqual(before, {f: f.read_bytes() for f in snapshots.rglob("*") if f.is_file()})
+        for folder in (snapshots / "missing", snapshots / "fixture-receiver"):
+            bad = subprocess.run(args[:5] + [str(folder), "--request", receipts[-1]["requestId"]],
+                                 capture_output=True, timeout=5)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stderr, b"REQUEST_READBACK_UNAVAILABLE\n")
+        self.assertFalse((snapshots / "missing").exists())
+        with sqlite3.connect(state / "ledger.sqlite3") as db:
+            db.execute("UPDATE observations SET evidence=? WHERE request=?",
+                       (json.dumps({"diagnostic": "PRIVATE-TEST"}), receipts[-1]["requestId"]))
+        bad = subprocess.run(args, capture_output=True, timeout=5)
+        self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", b"REQUEST_READBACK_UNAVAILABLE\n"))
 
 
 class IndependentReadbacks(unittest.TestCase):
