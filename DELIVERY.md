@@ -109,7 +109,7 @@ The first read returned `0 accepted current 1`, the second `0 accepted supersede
 
 | Operation | Scope in this candidate |
 | --- | --- |
-| [Static Web](artifacts/adapters/static-web/README.md) | The receiver bridge projects exactly one pinned HTML page from a bounded archive. It checks the selected slot and HTTP body. The registered consumer checks business behavior separately. |
+| [Static Web](artifacts/adapters/static-web/README.md) | Choose the single-page binding or the [enrolled flat bundle](artifacts/adapters/static-web/README.md#planned-receiver-for-an-enrolled-bundle). Use `--bundle` for the multi-file exercise. The receiver checks the selected slot and every enrolled HTTP body. A separate consumer checks business behavior. |
 | [Inactive npm](artifacts/adapters/npm-tool/README.md) | Existing offline checker for a reviewed self-contained CLI. The integrated example accepts only the included synthetic package. No live selection. |
 | [Executor](host/executor.py) | Experimental small UTF-8 component set. The approved `executor@1` manifest pins interface, repository, revision, every component revision and digest, and the digest of `bindings.json`. Only approved handler and profile aliases live there. The stable supervisor owns process handoff. |
 | [Configuration](host/changes.py) | Apply one reviewed policy to a private file by atomic replacement. Read it back independently. New plans may adopt it. |

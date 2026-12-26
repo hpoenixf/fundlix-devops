@@ -12,23 +12,29 @@ import threading
 from demo.receiver import HERE, Operator, archive, identity, intent_for, target
 from host.delivery import assess, binding, request_id
 from host.executor import sha
-from host.static_web import StaticWeb
+from host.static_web import StaticWeb, StaticWebBundle
 from protocol.deploy_protocol import canonical, digest, need, required_checks
 
 
 class WebFixture(Operator):
-    def __init__(self, home, settings):
+    BUNDLE = ("app.mjs", "index.html", "style.css")
+    TYPES = {"index.html": "text/html", "style.css": "text/css", "app.mjs": "text/javascript"}
+
+    def __init__(self, home, settings, *, bundle=False):
         super().__init__(home, target("fixture-web", ["health", "business"]))
         self.settings = settings
         self.root = home / "site"
         self.root.mkdir(mode=0o700)
-        selected = self.root / "current/index.html"
+        self.bundle = bundle
+        if bundle:
+            self.target["adapterRef"] = "static-bundle:" + digest(self.BUNDLE)
+        fixture = self
 
         class Page(BaseHTTPRequestHandler):
             def do_GET(self):
-                data = selected.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
+                status, mime, data = fixture.resource(self.path)
+                self.send_response(status)
+                self.send_header("Content-Type", mime)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -40,17 +46,47 @@ class WebFixture(Operator):
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
 
+    def resource(self, path):
+        routes = {"/": "index.html"}
+        if self.bundle:
+            routes.update({"/app.mjs": "app.mjs", "/style.css": "style.css"})
+        if path not in routes:
+            return 404, "text/plain", b""
+        name = routes[path]
+        try:
+            return 200, self.TYPES[name], (self.root / "current" / name).read_bytes()
+        except FileNotFoundError:
+            return 404, "text/plain", b""
+
+    def assets(self, mark):
+        if not self.bundle:
+            return {"index.html": f"<!doctype html><title>Fixture {mark}</title>"}
+        # The HTML intentionally stays identical across releases.
+        return {"index.html": '<!doctype html><title>Fixture</title><link rel="stylesheet" href="style.css">'
+                              '<script type="module" src="app.mjs"></script>',
+                "style.css": f"body {{ color: #{mark * 6} }}",
+                "app.mjs": f'export const version = "{mark}";'}
+
     def candidate(self, mark, event, generation=0, operation="deploy"):
-        page = f"<!doctype html><title>Fixture {mark}</title>"
-        pin = sha(page.encode())
-        data = archive({"index.html": page})
-        asset = identity(mark * 40, pin)
-        review = dict(repositoryId=asset["repositoryId"], revision=asset["revision"], files={"index.html": pin})
+        files = self.assets(mark)
+        data = archive(files)
+        url = f"http://127.0.0.1:{self.server.server_port}/"
+        kwargs = dict(root=self.root, runtime=shutil.which("node"), url=url,
+                      acceptance=self.acceptance, archive=data)
+        if self.bundle:
+            pins = [dict(name=n, byteLength=len(files[n].encode()), sha256=sha(files[n].encode()))
+                    for n in self.BUNDLE]
+            asset = identity(mark * 40, digest(pins))
+            adapter = StaticWebBundle(profile=self.BUNDLE, manifest=pins, **kwargs)
+        else:
+            pin = sha(files["index.html"].encode())
+            pins = {"index.html": pin}
+            asset = identity(mark * 40, pin)
+            adapter = StaticWeb(**kwargs)
+        review = dict(repositoryId=asset["repositoryId"], revision=asset["revision"], files=pins)
         intent = intent_for(self.target, event, asset, "application", review, data, settings=self.settings,
                             generation=generation, operation=operation)
-        url = f"http://127.0.0.1:{self.server.server_port}/"
-        return intent, StaticWeb(root=self.root, runtime=shutil.which("node"), url=url,
-                                 acceptance=self.acceptance, archive=data)
+        return intent, adapter
 
     def acceptance(self, intent, question):
         # Independent consumer reads the served page, not the adapter's local file.
@@ -63,11 +99,17 @@ class WebFixture(Operator):
         finally:
             client.close()
         mark = intent["artifact"]["revision"][0]
-        passed = (response.status == 200 and f"<title>Fixture {mark}</title>".encode() in content)
+        if self.bundle:
+            passed = response.status == 200 and all(token in content for token in (
+                b"<title>Fixture</title>", b'href="style.css"', b'type="module" src="app.mjs"'))
+            matched = content == self.assets(mark)["index.html"].encode()
+        else:
+            passed = response.status == 200 and f"<title>Fixture {mark}</title>".encode() in content
+            matched = sha(content) == intent["artifact"]["digest"]["value"]
         checks = {"business": {"passed": int(passed), "total": 1}}
         if intent["plan"]["policy"]["optionalChecks"]:
             checks["diagnostics"] = "pass" if content.startswith(b"<!doctype html>") else "fail"
-        return dict(question, matched=sha(content) == intent["artifact"]["digest"]["value"],
+        return dict(question, matched=matched,
                     checks=checks, terminal=not passed)
 
     def enroll(self):
