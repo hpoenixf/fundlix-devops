@@ -1,4 +1,5 @@
 """Local operator, launcher and reviewed materials. Synthetic only."""
+import gzip
 import io
 import json
 import os
@@ -24,7 +25,6 @@ def archive(files):
             info = tarfile.TarInfo(name)
             info.size = len(value)
             bundle.addfile(info, io.BytesIO(value))
-    import gzip
     return gzip.compress(out.getvalue(), mtime=0)
 
 
@@ -63,7 +63,7 @@ class Operator:
         return registration == self.target and request_id(intent) == rid and digest(intent) in self.grants
 
     def receive(self, intent, adapter, packet=None):
-        return self.receiver.receive(packet or reference(intent), intent, adapter)
+        return self.receiver.receive(reference(intent) if packet is None else packet, intent, adapter)
 
     def submit(self, intent, adapter):
         self.grants.add(digest(intent))
@@ -116,7 +116,7 @@ class ReceiverFixture(Operator):
         need(slot in {digest(files) for files, _ in self.approved.values()} and
              os.readlink(self.root / "current") == slot, "UNREVIEWED_EXECUTOR")
         self.stop(timeout)
-        self.child = subprocess.Popen([sys.executable, "-I", "-B", "receiver.py"], cwd=self.root / slot,
+        self.child = subprocess.Popen([sys.executable, "-I", "-B", "receiver.py", rid], cwd=self.root / slot,
                                       env={"LANG": "C.UTF-8"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, bufsize=0)
         self.starts += 1

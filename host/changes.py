@@ -87,7 +87,8 @@ class Migration:
             need(shape(step, {"id", "sql", "sha256"}) and type(step["id"]) is int and step["id"] == i
                  and type(step["sql"]) is str and 0 < len(step["sql"].encode()) <= 16384
                  and hashlib.sha256(step["sql"].encode()).hexdigest() == step["sha256"], "MIGRATION_STEP_INVALID")
-        need(self.backend is not None and self.backend.supports(plan) is True, "MIGRATION_NOT_SUPPORTED")
+        need(all(callable(getattr(self.backend, name, None)) for name in ("supports", "apply_once", "inspect"))
+             and self.backend.supports(plan) is True, "MIGRATION_NOT_SUPPORTED")
         return True
 
     def apply(self, intent):

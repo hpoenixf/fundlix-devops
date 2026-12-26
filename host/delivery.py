@@ -8,7 +8,7 @@ import secrets
 import time
 from typing import Protocol
 
-from protocol.deploy_protocol import (canonical, digest, manifest, need, policy,
+from protocol.deploy_protocol import (SHA, canonical, digest, manifest, matches, need, policy,
                                       required_checks, shape, validate_request)
 
 
@@ -43,9 +43,13 @@ def binding(intent, challenge):
     return {"requestId": request_id(intent), "intentSha256": digest(intent), "challenge": challenge}
 
 
-def assess(target, intent, proof, challenge):
+def assess(target, intent, proof, challenge, *, current=False):
     """Only the registered observer can supply proof. Discard its raw response."""
     expected = binding(intent, challenge)
+    if intent["plan"]["kind"] == "executor":
+        need(type(proof) is dict and matches(SHA, proof.get("activationId"))
+             and (current or proof["activationId"] == expected["requestId"]), "RUNNING_ORIGIN_UNPROVEN")
+        expected["activationId"] = proof["activationId"]
     need(shape(proof, set(expected) | {"matched", "checks", "terminal"})
          and all(proof[k] == v for k, v in expected.items())
          and type(proof["terminal"]) is bool and type(proof["matched"]) is bool
@@ -113,6 +117,10 @@ class Delivery:
              and intent["artifact"]["repositoryId"] == self.target["repositoryId"], "TARGET_BINDING_CHANGED")
         if not self.ledger.lookup(rid):
             self._authorized(intent)
+            # The operation is allowed only on the registered capability.
+            methods = ("apply",) if intent["operation"] == "apply" else ("install", "installed", "activate")
+            need(all(callable(getattr(adapter, name, None)) for name in ("verify", "inspect", *methods)),
+                 "ADAPTER_CAPABILITY_REQUIRED")
             need(adapter.verify(intent) is True, "SOURCE_VERIFICATION_REQUIRED")
         claim = self.ledger.claim(self.target, intent, now=int(self.clock()), authority_check=self.authorize)
         if claim["disposition"] != "first-claim":
@@ -145,12 +153,15 @@ class Delivery:
         return [json.loads(row[0]) for row in self.ledger.db.execute(
             "SELECT evidence FROM observations WHERE request=? ORDER BY rowid", (rid,))]
 
-    def _inspect(self, intent, adapter):
+    def _inspect(self, intent, adapter, *, current):
         challenge = secrets.token_hex(32)
         proof = adapter.inspect(intent, challenge)
-        checks = assess(self.target, intent, proof, challenge)
+        checks = assess(self.target, intent, proof, challenge, current=current)
         evidence = dict(observedAt=int(self.clock()), receiptSha256=digest(proof),
                         checks=checks, matched=proof["matched"], terminal=proof["terminal"])
+        score = proof["checks"].get("business")
+        if type(score) is dict:
+            evidence["businessSample"] = dict(score, minimumPassPercent=intent["plan"]["policy"]["minimumPassPercent"])
         self.ledger.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
                                (request_id(intent), canonical(evidence)))
         return evidence
@@ -175,9 +186,10 @@ class Delivery:
         change = intent["operation"] == "apply"
         unchanged = not change and not row["switched"] and self.ledger.checkpoint(self.target)["active"] == intent["artifact"]
         for _ in range(intent["plan"]["policy"]["observationAttempts"]):
-            proof = self._inspect(intent, adapter)
+            proof = self._inspect(intent, adapter, current=unchanged)
             checks = proof["checks"]
-            if proof["terminal"] or not proof["matched"] or set(checks.values()) - {"pass", "pending"} or "pending" not in checks.values():
+            states = set(checks.values())
+            if proof["terminal"] or not proof["matched"] or states - {"pass", "pending"} or "pending" not in states:
                 break
         if not proof["matched"]:
             return self._unknown(intent)
@@ -192,3 +204,17 @@ class Delivery:
             return self._unknown(intent)
         outcome = "change-verified" if change else "current-verified" if unchanged else "checks-passed"
         return self._record(intent, "accepted", outcome, checks)
+
+
+def notify(receiver, rid, *, issue, notifier_id, api):
+    """Caller authenticates the original issue and reads its current comment count."""
+    from host.receipt import send_receipt
+
+    row = receiver.ledger.original(receiver.target, rid)
+    origin = row["intent"]["origin"]
+    need(row["phase"] in ("accepted", "blocked") and origin["repositoryId"] == issue["repositoryId"]
+         and origin["issuer"] == issue["issuer"] and origin["eventId"] == str(issue["number"]),
+         "ORIGINAL_TERMINAL_REQUIRED")
+    marker = f"<!-- delivery:{rid} -->"
+    body = f'{marker}\n{row["intent"]["plan"]["kind"]} {row["phase"]} ({row["outcome"]})'
+    return send_receipt(issue, marker, body, notifier_id, api)

@@ -95,7 +95,7 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(op.receive(intent, adapter)["disposition"], "readback-only")
         with self.assertRaisesRegex(Block, "ACTIVE_REQUEST_REQUIRES_READBACK"):
             op.submit(*op.candidate("b", 3))
-        for wrong in (None, {"runningSlot": "0"*64}, {"challenge": "old"}, {"requestId": "f"*64}):
+        for wrong in (None, {"runningSlot": "0"*64}, {"challenge": "old"}, {"requestId": "f"*64}, {"activationId": "a"*64}):
             def faulty(question, timeout):
                 return None if wrong is None else {**op.running(question, timeout), **wrong}
             with patch.object(adapter, "running", faulty):
@@ -103,6 +103,17 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse(op.ledger.original(op.target, self.rid)["switched"])
         self.assertEqual(op.receiver.collect(self.rid, adapter)["phase"], "accepted")
         self.assertEqual(op.starts, 2)
+
+    def test_drift_before_switch_preserves_the_previous_selection(self):
+        op = self.op
+        before = os.readlink(op.root / "current")
+        def drift(*args):
+            return dict(op.running(*args), runningSlot="f"*64)
+        with patch.object(self.adapter, "running", drift):
+            reply = op.submit(self.intent, self.adapter)
+        self.assertEqual(reply["phase"], "observe-only")
+        self.assertEqual(os.readlink(op.root / "current"), before)
+        self.assertEqual(op.starts, 1)
 
     def test_selection_alone_cannot_prove_running_identity(self):
         op = self.op

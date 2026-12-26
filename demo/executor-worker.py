@@ -14,5 +14,5 @@ for line in sys.stdin:
     if "diagnostics" in question:
         question.pop("diagnostics")
         checks["diagnostics"] = "pass" if __debug__ else "fail"
-    print(json.dumps(dict(question, runningSlot=slot, matched=True, checks=checks,
+    print(json.dumps(dict(question, runningSlot=slot, activationId=sys.argv[1], matched=True, checks=checks,
                           terminal="fail" in checks.values())), flush=True)
