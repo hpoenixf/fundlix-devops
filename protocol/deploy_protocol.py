@@ -145,6 +145,8 @@ class Ledger:
                     target TEXT NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL,
                     activation TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(target, generation))""")
                 self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS activation_origin ON release_bindings(activation)")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS notifications (
+                    request TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, confirmed INTEGER NOT NULL)""")
                 self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()

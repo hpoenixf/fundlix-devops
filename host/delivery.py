@@ -181,6 +181,11 @@ class Delivery:
              "EXECUTOR_ORIGIN_REQUIRED")
         return saved["activation"]
 
+    def notification_status(self, rid):
+        self.ledger.original(self.target, rid)
+        entry = self.ledger.db.execute("SELECT confirmed FROM notifications WHERE request=?", (rid,)).fetchone()
+        return ("confirmed" if entry["confirmed"] else "unknown") if entry else "unrecorded"
+
     def _inspect(self, intent, adapter, *, current):
         challenge = secrets.token_hex(32)
         proof = adapter.inspect(intent, challenge)
@@ -240,9 +245,34 @@ def notify(receiver, rid, *, issue, notifier_id, api):
 
     row = receiver.ledger.original(receiver.target, rid)
     origin = row["intent"]["origin"]
-    need(row["phase"] in ("accepted", "blocked") and origin["repositoryId"] == issue["repositoryId"]
+    need("plan" in row["intent"] and type(notifier_id) is int and notifier_id > 0
+         and type(issue.get("number")) is int and issue["number"] > 0
+         and row["phase"] in ("accepted", "blocked") and origin["repositoryId"] == issue["repositoryId"]
          and origin["issuer"] == issue["issuer"] and origin["eventId"] == str(issue["number"]),
          "ORIGINAL_TERMINAL_REQUIRED")
     marker = f"<!-- delivery:{rid} -->"
     body = f'{marker}\n{row["intent"]["plan"]["kind"]} {row["phase"]} ({row["outcome"]})'
-    return send_receipt(issue, marker, body, notifier_id, api)
+    key = digest([origin, notifier_id, body])
+    db = receiver.ledger.db
+    prior = db.execute("SELECT fingerprint, confirmed FROM notifications WHERE request=?", (rid,)).fetchone()
+    if prior:
+        need(prior["fingerprint"] == key, "NOTIFICATION_BINDING_CHANGED")
+        if prior["confirmed"]:
+            return "already_sent"
+
+    def guarded_api(number, route, *payload):
+        if payload:
+            # In autocommit mode reserve immediately before POST, never around a GET.
+            # Even a crash before the response then permits only reconciliation.
+            need(not db.in_transaction, "NOTIFICATION_TRANSACTION_OPEN")
+            reservation = db.execute("INSERT OR IGNORE INTO notifications VALUES (?,?,0)", (rid, key))
+            need(reservation.rowcount == 1, "ORIGINAL_NOTIFICATION_REQUIRED")
+        return api(number, route, *payload)
+
+    result = send_receipt(issue, marker, body, notifier_id, guarded_api, observe_only=prior is not None)
+    if result in ("sent", "already_sent"):
+        saved = db.execute("""INSERT INTO notifications VALUES (?,?,1)
+                              ON CONFLICT(request) DO UPDATE SET confirmed=1
+                              WHERE fingerprint=excluded.fingerprint""", (rid, key))
+        need(saved.rowcount == 1, "NOTIFICATION_BINDING_CHANGED")
+    return result
