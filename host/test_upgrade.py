@@ -18,6 +18,16 @@ from protocol.deploy_protocol import Block
 
 
 class ExerciseTests(unittest.TestCase):
+    def test_reference_matches_the_validator_without_exercising_a_receiver(self):
+        from protocol.deploy_protocol import CHANGES, LIMITS
+        result = subprocess.run([sys.executable, "-I", "-B", str(ROOT/"demo/upgrade.py"), "--reference"],
+                                check=True, capture_output=True, timeout=10)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["inclusivePolicyBounds"], {k: list(v) for k, v in LIMITS.items()})
+        self.assertEqual(report["changeChecks"], {k: list(v) for k, v in CHANGES.items()})
+        self.assertEqual(report["samplePolicy"], DEFAULT_POLICY)
+        self.assertNotIn("receipts", report)
+
     def test_one_command_config_only_customization_and_existing_adapters(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "policy.json"
@@ -96,6 +106,19 @@ class IndependentReadbacks(unittest.TestCase):
         states = {r["name"]: r["state"] for r in later["targets"][0]["progress"]["steps"]}
         self.assertEqual(states, {"business": "stale", "health": "stale", "original-receipt": "pass"})
         self.assertFalse(later["authorizesMutation"])
+
+    def test_unconfirmed_read_is_a_redacted_event_and_never_an_acceptance(self):
+        self.web.submit(self.intent, self.adapter)
+        with patch.object(self.adapter, "inspect", side_effect=TimeoutError("private-diagnostic")):
+            self.assertEqual(self.web.receiver.collect(self.rid, self.adapter)["phase"], "observe-only")
+        self.web.reopen()
+        view = self.view()
+        self.assertNotIn("private-diagnostic", json.dumps(view))
+        target = view["targets"][0]
+        self.assertEqual(target["events"][0]["correlationId"], self.rid)
+        self.assertEqual(target["events"][0]["phase"], "observe")
+        self.assertEqual(target["progress"]["steps"][-1]["state"], "unknown")
+        self.assertFalse(target["progress"]["allCurrentAndPassing"])
 
     def test_missing_tool_receipt_does_not_repeat_install_or_notify(self):
         tool = OfflineTool(self.web.home)

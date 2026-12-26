@@ -1,6 +1,7 @@
 """One offline registration -> existing receiver -> original notification exercise."""
 import argparse
 from contextlib import closing
+import inspect
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,11 @@ from demo.migration import PLAN, SyntheticSQLite
 from demo.receiver import ReceiverFixture, identity, intent_for
 from demo.smoke import config_json
 from host.changes import Configuration, Migration
-from host.delivery import notify, reference, request_id
+from host.delivery import Change, Delivery, Release, notify, reference, request_id
 from host.monitor_adapters import planned_target
 from host.monitor_center import monitor
 from host.receiver_queue import fetch_request
-from protocol.deploy_protocol import canonical, digest, need, policy
+from protocol.deploy_protocol import CHANGES, LIMITS, MANIFEST, REQUEST, canonical, digest, need, policy
 
 
 class LocalQueue:
@@ -136,11 +137,25 @@ def exercise(root, settings):
                 policySha256=policy(settings), receipts=results), view
 
 
+def reference_view():
+    methods = [reference, Delivery.receive, Delivery.collect, Delivery.history, notify, planned_target,
+               Release.verify, Release.install, Release.installed, Release.activate, Release.inspect, Change.apply]
+    return dict(targetFields=sorted(MANIFEST), plannedIntentFields=sorted(REQUEST | {"plan"}),
+                inclusivePolicyBounds=LIMITS, changeChecks=CHANGES,
+                samplePolicy=config_json(HERE / "examples/policy.json"),
+                api=[fn.__qualname__ + str(inspect.signature(fn)) for fn in methods])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, default=HERE / "examples/policy.json")
-    parser.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
+    display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     args = parser.parse_args()
+    if args.reference:
+        print(json.dumps(reference_view(), indent=2))
+        return 0
     try:
         with tempfile.TemporaryDirectory() as folder:
             summary, view = exercise(Path(folder).resolve(), config_json(args.policy))

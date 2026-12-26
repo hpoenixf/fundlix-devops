@@ -128,8 +128,10 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
     mutable = kind != "qualification"
     steps, readbacks, events = [], {}, []
     identity = dict(requestId=rid, manifestDigest=intent["manifestDigest"], artifact=intent["artifact"])
+    names = required_checks(target, intent)
+    need("original-receipt" not in names and len(names) < 16, ERROR)
     history = receiver.history(rid)
-    for name in sorted(required_checks(target, intent)):
+    for name in sorted(names):
         phase = stage.get(kind, name if name in {"health", "capability"} else "acceptance")
         age = plan["policy"]["freshnessSeconds"] if mutable else None
         steps.append(dict(registration=dict(identity, name=name, maximumAgeSeconds=age),
@@ -149,6 +151,11 @@ def planned_target(receiver, rid, *, application, component, candidate_version, 
     # A passing probe alone cannot settle an interrupted operation.
     steps.append(dict(registration=dict(identity, name="original-receipt", maximumAgeSeconds=None),
                       component=component, phase="delivery", source=source["id"]))
+    for entry in history:
+        if "unresolvedStep" in entry:
+            events.append(dict(source=source["id"], eventId=entry["receiptSha256"], correlationId=rid,
+                               at=entry["observedAt"], component=component, phase=entry["unresolvedStep"],
+                               outcome="unknown", failureClass="unknown", binding=None))
     if history:
         outcome = {"accepted": "pass", "blocked": "fail", "observe-only": "unknown"}.get(row["phase"], "pending")
         saved = receiver.ledger.lookup(rid)

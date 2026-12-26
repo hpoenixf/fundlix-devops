@@ -100,8 +100,17 @@ class Delivery:
         need(intent["issuedAt"] <= int(self.clock()) < intent["expiresAt"]
              and self.authorize(self.target, intent, request_id(intent)) is True, "AUTHORIZATION_CHANGED")
 
-    def _unknown(self, intent):
+    def _save(self, intent, evidence):
+        self.ledger.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
+                               (request_id(intent), canonical(evidence)))
+
+    def _unknown(self, intent, step=None):
         current = self.ledger.lookup(request_id(intent))
+        if step:
+            # This is a local diagnostic, never an acceptance observation.
+            self._save(intent, dict(observedAt=int(self.clock()), unresolvedStep=step, checks={},
+                                    matched=False, terminal=False,
+                                    receiptSha256=digest([current, step, "unconfirmed"])))
         if current["phase"] not in ("observe-only", "accepted", "blocked"):
             return self._record(intent, "observe-only", "unconfirmed")
         return current
@@ -125,7 +134,7 @@ class Delivery:
         claim = self.ledger.claim(self.target, intent, now=int(self.clock()), authority_check=self.authorize)
         if claim["disposition"] != "first-claim":
             return claim
-        step = "apply"
+        step = {"configuration": "configure", "migration": "migration", "qualification": "qualification"}.get(adapter.kind, "install")
         try:
             checkpoint = self.ledger.checkpoint(self.target)
             if intent["operation"] == "apply":
@@ -144,7 +153,7 @@ class Delivery:
             result = self.ledger.lookup(rid)
         except Exception:
             # Never retry an effect on a lost response or leak adapter diagnostics.
-            result = dict(self._unknown(intent), unresolvedStep=step)
+            result = dict(self._unknown(intent, step), unresolvedStep=step)
         return dict(result, disposition="first-claim",
                     usage=usage(intent["plan"]["policy"], (time.monotonic_ns()-start)//1_000_000))
 
@@ -162,8 +171,7 @@ class Delivery:
         score = proof["checks"].get("business")
         if type(score) is dict:
             evidence["businessSample"] = dict(score, minimumPassPercent=intent["plan"]["policy"]["minimumPassPercent"])
-        self.ledger.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
-                               (request_id(intent), canonical(evidence)))
+        self._save(intent, evidence)
         return evidence
 
     def collect(self, rid, adapter: Release | Change):
@@ -178,7 +186,7 @@ class Delivery:
         try:
             result = self._reconcile(row, adapter)
         except Exception:
-            result = self._unknown(intent)
+            result = self._unknown(intent, "observe")
         return dict(result, usage=usage(settings, (time.monotonic_ns()-start)//1_000_000))
 
     def _reconcile(self, row, adapter):
