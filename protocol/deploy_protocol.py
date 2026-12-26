@@ -67,9 +67,46 @@ def manifest(value):
     return digest(value)
 
 
-def validate_request(request):
-    need(shape(request, REQUEST) and matches(KEY, request["target"]) and matches(SHA, request["manifestDigest"])
-         and request["operation"] in ("deploy", "rollback") and shape(request["origin"], ORIGIN)
+# These are validation bounds, not the operational settings. Those travel in
+# the exact reviewed intent and survive a receiver restart with its claim.
+LIMITS = {
+    "timeoutSeconds": (1, 60), "observationAttempts": (1, 5),
+    "minimumPassPercent": (1, 100), "freshnessSeconds": (1, 86400),
+    "budgetMicros": (0, 10**12), "rateMicrosPerSecond": (0, 10**8),
+}
+CHANGES = {"configuration": ("policy",), "migration": ("schema", "journal"), "qualification": ("qualified",)}
+
+
+def required_checks(target, intent):
+    plan = intent.get("plan")
+    if plan is None:
+        return set(target["acceptanceChecks"])
+    if plan["kind"] in CHANGES:
+        return set(CHANGES[plan["kind"]])
+    return set(target["acceptanceChecks"]) | set(plan["policy"]["optionalChecks"])
+
+
+def policy(value):
+    need(shape(value, set(LIMITS) | {"schema", "optionalChecks"}) and value["schema"] == "delivery-policy@1"
+         and all(type(value[k]) is int and lo <= value[k] <= hi for k, (lo, hi) in LIMITS.items())
+         and value["optionalChecks"] in ([], ["diagnostics"]), "POLICY_INVALID")
+    return digest(value)
+
+
+def validate_request(request, *, planned=False):
+    if planned and type(request) is dict and "plan" in request:
+        plan = request["plan"]
+        need(shape(plan, {"schema", "kind", "reviewSha256", "transportSha256", "policy"})
+             and plan["schema"] == "delivery-plan@1" and plan["kind"] in ("application", "executor", *CHANGES)
+             and matches(SHA, plan["reviewSha256"]) and matches(SHA, plan["transportSha256"]), "PLAN_INVALID")
+        policy(plan["policy"])
+        operations = ("apply",) if plan["kind"] in CHANGES else ("deploy", "rollback")
+        keys = REQUEST | {"plan"}
+    else:
+        operations = ("deploy", "rollback")
+        keys = REQUEST
+    need(shape(request, keys) and matches(KEY, request["target"]) and matches(SHA, request["manifestDigest"])
+         and request["operation"] in operations and shape(request["origin"], ORIGIN)
          and all(matches(KEY, v) for v in request["origin"].values()), "INTENT_INVALID")
     need(all(type(request[k]) is int and request[k] >= 0 for k in ("generation", "issuedAt", "expiresAt"))
          and 0 < request["expiresAt"] - request["issuedAt"] <= 900, "INTENT_INVALID")
@@ -95,6 +132,8 @@ class Ledger:
                 self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_active_target ON requests(target)
                     WHERE phase NOT IN ('accepted','blocked')""")
                 self.db.execute('CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, row TEXT NOT NULL)')
+                self.db.execute('''CREATE TABLE IF NOT EXISTS observations (
+                    request TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY (request, evidence))''')
                 self.db.execute('PRAGMA user_version=2')
         except BaseException:
             self.db.close()
@@ -127,9 +166,25 @@ class Ledger:
         row = self.db.execute("SELECT id,phase,outcome FROM requests WHERE id=?", (request_id,)).fetchone()
         return None if row is None else dict(requestId=row["id"], phase=row["phase"], outcome=row["outcome"])
 
+    def original(self, target, request_id):
+        """Protected receiver readback. Never reconstruct an intent from current policy."""
+        row = self.db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
+        need(row and row["target"] == target["target"], "ORIGINAL_REQUEST_REQUIRED")
+        intent = json.loads(row["intent"])
+        need(intent["manifestDigest"] == manifest(target), "TARGET_BINDING_CHANGED")
+        return dict(intent=intent, installed=bool(row["installed"]), switched=bool(row["switched"]),
+                    **self.lookup(request_id))
+
+    def checkpoint(self, target):
+        row = self.db.execute("SELECT * FROM targets WHERE id=?", (target["target"],)).fetchone()
+        need(row and row["manifest"] == manifest(target), "TARGET_BINDING_CHANGED")
+        return dict(generation=row["generation"], active=json.loads(row["active"]),
+                    accepted=bool(row["active_accepted"]),
+                    previous=json.loads(row["previous"]) if row["previous_eligible"] else None)
+
     def claim(self, target, request, *, now, authority_check):
         target_hash = manifest(target)
-        validate_request(request)
+        validate_request(request, planned=True)
         need(request["target"] == target["target"] and request["manifestDigest"] == target_hash, "TARGET_BINDING_CHANGED")
         need(request["artifact"]["repositoryId"] == target["repositoryId"], "SOURCE_UNAUTHORIZED")
         request_id = digest(["native-origin@1", request["origin"]])
@@ -146,8 +201,10 @@ class Ledger:
             need(type(now) is int and request["issuedAt"] <= now < request["expiresAt"], "INTENT_EXPIRED")
             need(not self.db.execute("SELECT 1 FROM requests WHERE target=? AND phase NOT IN ('accepted','blocked')", (target["target"],)).fetchone(), "ACTIVE_REQUEST_REQUIRES_READBACK")
             wanted = canonical(request["artifact"])
-            need(wanted != live["active"], "ALREADY_CURRENT_NO_DISPATCH")
-            need(request["artifact"]["digest"] != json.loads(live["active"])["digest"], "SAME_BYTES_DIFFERENT_REVISION")
+            unchanged = "plan" in request and request["operation"] == "deploy" and wanted == live["active"]
+            if not unchanged and request["operation"] != "apply":
+                need(wanted != live["active"], "ALREADY_CURRENT_NO_DISPATCH")
+                need(request["artifact"]["digest"] != json.loads(live["active"])["digest"], "SAME_BYTES_DIFFERENT_REVISION")
             if request["operation"] == "rollback":
                 need(target["rollback"] and live["previous_eligible"] and live["previous"] == wanted,
                      "PREVIOUS_RELEASE_UNVERIFIED")
@@ -164,6 +221,7 @@ class Ledger:
              and type(receipt["outcome"]) is str and type(receipt["checks"]) is dict, "RECEIPT_INVALID")
         need((receipt["phase"], receipt["outcome"]) in {
             ("installed", "install-observed"), ("switched", "active-observed"), ("accepted", "checks-passed"),
+            ("accepted", "change-verified"), ("accepted", "current-verified"),
             ("observe-only", "unconfirmed"), ("blocked", "confirmed-no-continuation"),
         }, "RECEIPT_INVALID")
         artifact(receipt["artifact"])
@@ -181,7 +239,16 @@ class Ledger:
                 need(seen["row"] == evidence, "CONFLICTING_RECEIPT")
                 return self.lookup(original["id"])
             phase = receipt["phase"]
-            need(phase in PHASES[original["phase"]], "RECEIPT_OUT_OF_ORDER")
+            independent = intent["operation"] == "apply"
+            current_only = ("plan" in intent and intent["operation"] == "deploy" and not original["switched"]
+                            and canonical(intent["artifact"]) == self.db.execute(
+                                "SELECT active FROM targets WHERE id=?", (original["target"],)).fetchone()[0])
+            direct = independent or current_only
+            if direct:
+                need(original["phase"] in ("claimed", "observe-only") and
+                     phase in ("accepted", "observe-only", "blocked"), "RECEIPT_OUT_OF_ORDER")
+            else:
+                need(phase in PHASES[original["phase"]], "RECEIPT_OUT_OF_ORDER")
             checks = receipt["checks"]
             installed = original["installed"]
             switched = original["switched"]
@@ -189,13 +256,15 @@ class Ledger:
             if phase == "installed":
                 installed = 1
             if phase == "accepted":
-                need(switched and set(checks) == set(target["acceptanceChecks"]) and all(v == "pass" for v in checks.values()),
-                     "ACCEPTANCE_UNPROVEN")
+                outcome = "change-verified" if independent else "current-verified" if current_only else "checks-passed"
+                need((direct or switched) and receipt["outcome"] == outcome
+                     and set(checks) == required_checks(target, intent), "ACCEPTANCE_UNPROVEN")
+            if phase == "accepted" and not direct:
                 accepted = self.db.execute("""UPDATE targets SET active_accepted=1
                     WHERE id=? AND manifest=? AND generation=? AND active=?""", (target["target"], target_hash,
                     intent["generation"] + 1, canonical(intent["artifact"])))
                 need(accepted.rowcount == 1, "TARGET_BINDING_CHANGED")
-            else:
+            elif phase != "accepted":
                 need(not checks, "RECEIPT_INVALID")
             if phase == "switched":
                 need(installed, "EXACT_INSTALLATION_OBSERVATION_REQUIRED")

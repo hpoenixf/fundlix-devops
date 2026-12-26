@@ -57,7 +57,7 @@ class NativeSlots:
         # Same UTF-8 / ASCII-escaped, sorted compact JSON wire identity as the native receiver.
         return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
-    def read_slot(self, digest):
+    def read_files(self, digest):
         require(_digest(digest), 'BAD_SLOT')
         folder = self.root / digest
         self._directory(folder)
@@ -74,6 +74,10 @@ class NativeSlots:
                 files[name] = raw.decode('utf-8')
         require(self._identity(files) == digest, 'SLOT_CORRUPT')
         require(self.inspect_files(files) is None, 'INCOMPATIBLE_INTERFACE')
+        return files
+
+    def read_slot(self, digest):
+        self.read_files(digest)
         return digest
 
     def install(self, files, target):
@@ -132,6 +136,16 @@ class NativeSlots:
             require(previous and previous != before, 'NO_ROLLBACK')
             target = self.read_slot(previous)
             result.update(result='restored', previous=None, rollbackFromSlot=target)
+        self._commit_selection(before, target)
+        return dict(result, current=target)
+
+    def select_installed(self, expected_current, target):
+        """Claimant already verified deployment or rollback and recorded install."""
+        require(self.current() == expected_current and target != expected_current, 'SELECTION_DRIFT')
+        self.read_slot(target)
+        self._commit_selection(expected_current, target)
+
+    def _commit_selection(self, before, target):
         require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
         try:
             self._select(target)
@@ -145,4 +159,3 @@ class NativeSlots:
             except Exception:
                 raise ValueError('RESTORE_UNCONFIRMED') from None
             raise ValueError('PREVIOUS_SLOT_RESTORED') from None
-        return dict(result, current=target)

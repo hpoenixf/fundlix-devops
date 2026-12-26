@@ -1,0 +1,194 @@
+"""Embed in the installed, serialized receiver. No transport, secrets or polling.
+
+Only the protected resolver supplies an exact intent and its bound adapter.
+The inbox is an untrusted reference. A retry never reopens the write path.
+"""
+import json
+import secrets
+import time
+from typing import Protocol
+
+from protocol.deploy_protocol import (canonical, digest, manifest, need, policy,
+                                      required_checks, shape, validate_request)
+
+
+class Adapter(Protocol):
+    kind: str
+    def verify(self, intent): ...  # exact reviewed source + transport + deployable
+    def inspect(self, intent, challenge): ...  # independent, fresh, read only
+
+
+class Release(Adapter, Protocol):
+    def install(self, intent, checkpoint): ...
+    def installed(self, intent): ...
+    def activate(self, intent, checkpoint): ...
+
+
+class Change(Adapter, Protocol):
+    def apply(self, intent): ...
+
+
+def request_id(intent):
+    return digest(["native-origin@1", intent["origin"]])
+
+
+def reference(intent):
+    """The short registration job can exit after recording this pointer."""
+    validate_request(intent, planned=True)
+    need("plan" in intent, "PLAN_REQUIRED")
+    return {"schema": "delivery-reference@1", "requestId": request_id(intent), "intentSha256": digest(intent)}
+
+
+def binding(intent, challenge):
+    return {"requestId": request_id(intent), "intentSha256": digest(intent), "challenge": challenge}
+
+
+def assess(target, intent, proof, challenge):
+    """Only the registered observer can supply proof. Discard its raw response."""
+    expected = binding(intent, challenge)
+    need(shape(proof, set(expected) | {"matched", "checks", "terminal"})
+         and all(proof[k] == v for k, v in expected.items())
+         and type(proof["terminal"]) is bool and type(proof["matched"]) is bool
+         and type(proof["checks"]) is dict, "OBSERVATION_UNBOUND")
+    names = required_checks(target, intent)
+    need(set(proof["checks"]) <= names, "UNREGISTERED_CHECK")
+    checks = {}
+    for name, value in proof["checks"].items():
+        if name == "business" and value not in ("fail", "pending", "unknown"):
+            need(shape(value, {"passed", "total"}) and type(value["passed"]) is int
+                 and type(value["total"]) is int and 0 <= value["passed"] <= value["total"]
+                 and value["total"] > 0, "INVALID_MEASUREMENT")
+            threshold = intent["plan"]["policy"]["minimumPassPercent"]
+            value = "pass" if 100 * value["passed"] >= threshold * value["total"] else "fail"
+        need(value in ("pass", "fail", "unknown", "pending"), "OBSERVATION_INVALID")
+        checks[name] = value
+    return checks
+
+
+def usage(settings, elapsed_ms, *, billed_micros=None):
+    """One measured receiver invocation. No billing inference from runtime."""
+    policy(settings)
+    need(type(elapsed_ms) is int and elapsed_ms >= 0 and
+         (billed_micros is None or (type(billed_micros) is int and billed_micros >= 0)), "COST_INVALID")
+    estimate = (elapsed_ms * settings["rateMicrosPerSecond"] + 999) // 1000
+    return {"elapsedMs": elapsed_ms, "estimatedMicros": estimate, "billedMicros": billed_micros,
+            "budgetMicros": settings["budgetMicros"],
+            "overBudget": (estimate if billed_micros is None else billed_micros) > settings["budgetMicros"]}
+
+
+class Delivery:
+    """Use one Ledger and the existing receiver lock, including during readback."""
+
+    def __init__(self, ledger, target, authorize, *, clock=time.time):
+        self.ledger, self.target, self.authorize, self.clock = ledger, target, authorize, clock
+
+    def _record(self, intent, phase, outcome, checks=None):
+        rid = request_id(intent)
+        token = phase
+        if phase == "observe-only":
+            token += "." + self.ledger.lookup(rid)["phase"]
+        row = dict(receiptId=rid + "." + token, requestId=rid, manifestDigest=manifest(self.target),
+                   artifact=intent["artifact"], phase=phase, outcome=outcome, checks=checks or {})
+        return self.ledger.observe(self.target, row, receipt_check=lambda t, proof, original:
+                                   t == self.target and proof == row and original == intent)
+
+    def _authorized(self, intent):
+        need(intent["issuedAt"] <= int(self.clock()) < intent["expiresAt"]
+             and self.authorize(self.target, intent, request_id(intent)) is True, "AUTHORIZATION_CHANGED")
+
+    def _unknown(self, intent):
+        current = self.ledger.lookup(request_id(intent))
+        if current["phase"] not in ("observe-only", "accepted", "blocked"):
+            return self._record(intent, "observe-only", "unconfirmed")
+        return current
+
+    def receive(self, packet, intent, adapter: Release | Change):
+        start = time.monotonic_ns()
+        need(packet == reference(intent), "ORIGINAL_REFERENCE_MISMATCH")
+        rid = request_id(intent)
+        # Work on the exact approved snapshot, never on a mutable caller object.
+        intent = json.loads(canonical(intent))
+        need(adapter.kind == intent["plan"]["kind"] and intent["manifestDigest"] == manifest(self.target)
+             and intent["target"] == self.target["target"]
+             and intent["artifact"]["repositoryId"] == self.target["repositoryId"], "TARGET_BINDING_CHANGED")
+        if not self.ledger.lookup(rid):
+            self._authorized(intent)
+            need(adapter.verify(intent) is True, "SOURCE_VERIFICATION_REQUIRED")
+        claim = self.ledger.claim(self.target, intent, now=int(self.clock()), authority_check=self.authorize)
+        if claim["disposition"] != "first-claim":
+            return claim
+        step = "apply"
+        try:
+            checkpoint = self.ledger.checkpoint(self.target)
+            if intent["operation"] == "apply":
+                self._authorized(intent)
+                adapter.apply(intent)
+            elif checkpoint["active"] != intent["artifact"]:
+                step = "install"
+                self._authorized(intent)
+                if intent["operation"] != "rollback":
+                    adapter.install(intent, checkpoint)
+                need(adapter.installed(intent) is True, "INSTALLATION_UNCONFIRMED")
+                self._record(intent, "installed", "install-observed")
+                step = "switch"
+                self._authorized(intent)
+                adapter.activate(intent, checkpoint)
+            result = self.ledger.lookup(rid)
+        except Exception:
+            # Never retry an effect on a lost response or leak adapter diagnostics.
+            result = dict(self._unknown(intent), unresolvedStep=step)
+        return dict(result, disposition="first-claim",
+                    usage=usage(intent["plan"]["policy"], (time.monotonic_ns()-start)//1_000_000))
+
+    def history(self, rid):
+        self.ledger.original(self.target, rid)
+        return [json.loads(row[0]) for row in self.ledger.db.execute(
+            "SELECT evidence FROM observations WHERE request=? ORDER BY rowid", (rid,))]
+
+    def _inspect(self, intent, adapter):
+        challenge = secrets.token_hex(32)
+        proof = adapter.inspect(intent, challenge)
+        checks = assess(self.target, intent, proof, challenge)
+        evidence = dict(observedAt=int(self.clock()), receiptSha256=digest(proof),
+                        checks=checks, matched=proof["matched"], terminal=proof["terminal"])
+        self.ledger.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
+                               (request_id(intent), canonical(evidence)))
+        return evidence
+
+    def collect(self, rid, adapter: Release | Change):
+        """Observe this original only. May persist evidence, never calls a mutator."""
+        start = time.monotonic_ns()
+        row = self.ledger.original(self.target, rid)
+        intent = row["intent"]
+        need("plan" in intent and adapter.kind == intent["plan"]["kind"], "ADAPTER_MISMATCH")
+        if row["phase"] in ("accepted", "blocked"):
+            return self.ledger.lookup(rid)
+        settings = intent["plan"]["policy"]
+        try:
+            result = self._reconcile(row, adapter)
+        except Exception:
+            result = self._unknown(intent)
+        return dict(result, usage=usage(settings, (time.monotonic_ns()-start)//1_000_000))
+
+    def _reconcile(self, row, adapter):
+        intent = row["intent"]
+        change = intent["operation"] == "apply"
+        unchanged = not change and not row["switched"] and self.ledger.checkpoint(self.target)["active"] == intent["artifact"]
+        for _ in range(intent["plan"]["policy"]["observationAttempts"]):
+            proof = self._inspect(intent, adapter)
+            checks = proof["checks"]
+            if proof["terminal"] or not proof["matched"] or set(checks.values()) - {"pass", "pending"} or "pending" not in checks.values():
+                break
+        if not proof["matched"]:
+            return self._unknown(intent)
+        if not change and not unchanged and not row["switched"]:
+            need(row["installed"] and adapter.installed(intent) is True, "INSTALLATION_UNCONFIRMED")
+            self._record(intent, "switched", "active-observed")
+        if set(checks) != required_checks(self.target, intent) or "unknown" in checks.values():
+            return self._unknown(intent)
+        if proof["terminal"] and "fail" in checks.values() and "pending" not in checks.values():
+            return self._record(intent, "blocked", "confirmed-no-continuation")
+        if proof["terminal"] or set(checks.values()) != {"pass"}:
+            return self._unknown(intent)
+        outcome = "change-verified" if change else "current-verified" if unchanged else "checks-passed"
+        return self._record(intent, "accepted", outcome, checks)

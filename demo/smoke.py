@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-PROTOCOL_PIN = '2fb7c02a32ff9884db2f1b2569bbc1b8c0d77461724dbaee5382b4b5cafc3ca4'
+PROTOCOL_PIN = 'ee164b381af78ee408ed01f1a5bcb50991e60ea5f319b074b73d523a47050af6'
 VERIFIER_PIN = 'b8e9f135a6baaa140f00c554a2b68e409f89c890d6c92bd5492c5f01877a98a1'
 REPO = 'forge:synthetic-app'
 VALUES = {'first': [6, 7], 'second': [9, 19]}
