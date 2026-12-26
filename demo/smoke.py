@@ -176,7 +176,7 @@ class LocalFixture:
         self.timeout = timeout
         self.registry = {}
         self.installs = self.starts = self.stops = self.probes = 0
-        self.process = None
+        self.process = self.binding = None
 
     def install(self, raw, proof, identity):
         require(identity['digest'] == proof['digest'], 'ARTIFACT_PROVENANCE_MISMATCH')
@@ -220,6 +220,7 @@ class LocalFixture:
 
     def cleanup(self):
         child, self.process = self.process, None
+        self.binding = None
         if child is None:
             return
         if child.poll() is None:
@@ -237,12 +238,14 @@ class LocalFixture:
         self.starts += 1
         event = self.read_event()
         require(event.get('phase') == 'ready' and event.get('descriptorSha256') == slot['descriptor'], 'WORKER_START_UNPROVEN')
-        atomic_snapshot(self.home / 'active.json', {'requestId': request_id, 'artifact': identity, 'workerLabel': event['label'],
-                                                    'pid': self.process.pid, 'descriptorSha256': slot['descriptor']})
+        self.binding = {'requestId': request_id, 'artifact': identity, 'workerLabel': event['label'],
+                        'pid': self.process.pid, 'descriptorSha256': slot['descriptor']}
+        atomic_snapshot(self.home / 'active.json', self.binding)
 
     def observed_active(self, identity, request_id):
-        active = json.loads((self.home / 'active.json').read_bytes())
-        return (self.process is not None and self.process.poll() is None and active['pid'] == self.process.pid
+        active = config_json(self.home / 'active.json')
+        return (self.process is not None and self.process.poll() is None and active == self.binding
+                and active['pid'] == self.process.pid
                 and active['requestId'] == request_id and active['artifact'] == identity and self.installed(identity))
 
     def pending_probe(self):
@@ -305,7 +308,8 @@ def run(home, protocol_source, verifier_source, node, config):
             observed.append(encode(row))
             state = ledger.observe(target, row, receipt_check=lambda policy, receipt, _intent:
                                    policy == target and encode(receipt) in observed)
-            stages.append(state['phase'])
+            if phase != 'observe-only':
+                stages.append(state['phase'])
 
         def transition(operation, event, idx, generation, expected):
             nonlocal ledger
@@ -321,9 +325,22 @@ def run(home, protocol_source, verifier_source, node, config):
             require(adapter.installed(identity), 'INSTALLATION_READBACK_REQUIRED')
             observe('installed', 'install-observed', identity, rid)
             adapter.activate(identity, rid)
+            if operation == 'deploy':
+                # Lose the receiver before it persists the switch. The independent
+                # supervisor still owns the worker. Never infer success from a PID file.
+                ledger.close()
+                ledger = proto.Ledger(ledger_path)
+                retry = ledger.claim(target, request, now=205, authority_check=exact_approval)
+                require(retry['disposition'] == 'readback-only' and retry['phase'] == 'installed',
+                        'COLD_CLAIM_REQUIRED')
+                observe('observe-only', 'unconfirmed', identity, rid)
+                total = adapter.async_probe(identity, rid, expected)
+                proof = config_json(home / ('probe-' + rid + '.json'))
+                require(proof == {'artifact':identity,'requestId':rid,'total':expected},
+                        'ASYNC_RECEIPT_REOPEN_MISMATCH')
             require(adapter.observed_active(identity, rid), 'ACTIVE_READBACK_REQUIRED')
             observe('switched', 'active-observed', identity, rid)
-            # The original state remains visible after reopening; no receipt is available until the child is asked.
+            # A switch alone never commits acceptance.
             ledger.close()
             ledger = proto.Ledger(ledger_path)
             starts_before = adapter.starts
@@ -331,9 +348,11 @@ def run(home, protocol_source, verifier_source, node, config):
             again = ledger.claim(target, request, now=205, authority_check=exact_approval)
             require(again['disposition'] == 'readback-only' and again['phase'] == 'switched'
                     and adapter.starts == starts_before, 'DUPLICATE_DISPATCH')
-            total = adapter.async_probe(identity, rid, expected)
-            cold_probe = json.loads((home / ('probe-' + rid + '.json')).read_bytes())
-            require(cold_probe == {'artifact':identity,'requestId':rid,'total':expected}, 'ASYNC_RECEIPT_REOPEN_MISMATCH')
+            if operation == 'rollback':
+                total = adapter.async_probe(identity, rid, expected)
+            cold_probe = config_json(home / ('probe-' + rid + '.json'))
+            require(cold_probe == {'artifact':identity,'requestId':rid,'total':expected}
+                    and adapter.observed_active(identity, rid), 'ASYNC_RECEIPT_REOPEN_MISMATCH')
             observe('accepted', 'checks-passed', identity, rid, {'liveness':'pass','functional-readback':'pass'})
             results.append(total)
             return rid
@@ -347,7 +366,7 @@ def run(home, protocol_source, verifier_source, node, config):
         return {'schema':'deploy-fixture-smoke@1','status':'passed','synthetic':True,'preflightSources':['github:sha256','npm:sha512'],
                 'canonicalDigests':[a['digest']['value'] for a in identities], 'observedPhases':stages,
                 'deployedTotals':results,'installs':adapter.installs,'workerStarts':adapter.starts,'workerStops':adapter.stops,
-                'asyncProbes':adapter.probes,'duplicatesRedispatched':0,'productionQualification':False}
+                'asyncProbes':adapter.probes,'recoveredAfterActivation':True,'duplicatesRedispatched':0,'productionQualification':False}
     finally:
         adapter.cleanup()
         ledger.close()
