@@ -56,3 +56,21 @@ See [`SKILL.md`](../SKILL.md) for the guided agent handoff.
 ## Explicit limits
 
 The receipt/authorization closures are trusted in-process fixtures, not production authentication. The archive profile accepts one fixed regular data member, not arbitrary ZIP/tar paths or package install scripts. The active pointer and ledger are separate snapshots. The supervised worker and process handle survive the simulated receiver interruption. Missing/conflicting evidence or a stopped worker leaves the claim unresolved, with no second activation. This cannot recover a lost supervisor or infer health after a machine reboot. The original protocol fixture separately verifies the `observe-only` durability and concurrent lease claim. There is no host provisioning, systemd, webhook/router, cloud policy, DB migration, real model, mail, general artifact executor or external notification in this demo. It leaves no worker running and does not change either existing source prototype.
+
+## Summarize saved receiver costs
+
+Use only explicit, already saved synthetic [delivery status](../DELIVERY.md#read-an-existing-request) documents. No ledger, server, queue or billing service is opened. Run from the checkout root with Python alone.
+
+```sh
+python3 -I -B demo/usage.py \
+  demo/examples/usage-receiver.synthetic.json \
+  demo/examples/usage-web.synthetic.json \
+  demo/examples/usage-web.synthetic.json
+python3 -B -m unittest -v host.test_saved_usage
+```
+
+The example reads three files and counts two distinct requests. The repeated Web record is listed in `duplicateCopies` and contributes once. Execution totaled 191 ms over two calls and observation totaled 240 ms over two calls in this saved sample. These are sums of recorded stage times across requests, which may overlap. Registration has no receiver timing, so its coverage is 0/2 and its duration and calls are null. Inspect the original workflow attempt separately for that duration.
+
+- Give 1–32 regular JSON files up to 8 KiB each. A missing measurement stays null. A measured zero remains zero. Each stage reports covered and missing request counts.
+- Choose one snapshot per original ID. Equivalent JSON copies are deduplicated. Any difference between snapshots for the same ID, including a later observation, fails with `USAGE_CONFLICT` and the affected ID. Malformed records or inconsistent elapsed totals fail with `USAGE_INPUT_INVALID`. Both exit 2 without a partial summary.
+- Each request keeps its recorded advisory budget, estimate and separately sourced bill in millionths of its own currency. No currency or rate comparability is assumed. No money is summed. `billedRequests: 0` means no billing evidence. Historical phase and selection are context only. The report makes no acceptance, retry or savings decision.
