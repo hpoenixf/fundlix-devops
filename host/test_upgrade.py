@@ -1,0 +1,123 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from demo.adapters import OfflineTool, WebFixture
+from demo.receiver import DEFAULT_POLICY
+from host.delivery import notify, request_id
+from host.monitor_adapters import planned_target
+from host.monitor_center import monitor, render
+from host.monitor_html import render_html
+from protocol.deploy_protocol import Block
+
+
+class ExerciseTests(unittest.TestCase):
+    def test_one_command_config_only_customization_and_existing_adapters(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "policy.json"
+            path.write_text(json.dumps(dict(DEFAULT_POLICY, timeoutSeconds=20, optionalChecks=["diagnostics"])))
+            result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "demo/upgrade.py"), "--policy", str(path)],
+                                    cwd=work, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report["synthetic"])
+        self.assertFalse(report["productionQualification"])
+        rows = report["receipts"]
+        self.assertEqual(report["originalNotifications"], 9)
+        self.assertEqual(len({r["requestId"] for r in rows}), 9)
+        self.assertEqual(report["executorStarts"], 3)
+        self.assertEqual([r["kind"] for r in rows], ["executor"]*4 + [
+            "configuration", "migration", "qualification", "application", "application"])
+        self.assertEqual([r["outcome"] for r in rows[:4]], ["current-verified", "checks-passed"]*2)
+        self.assertEqual(rows[6]["checks"], {"qualified": "pass"})
+        self.assertNotEqual(rows[7]["transportSha256"], rows[7]["artifactSha256"])
+        self.assertEqual(rows[7]["checks"], {"diagnostics": "pass", "health": "pass", "business": "pass"})
+        self.assertTrue(all(r["execution"]["billedMicros"] is None for r in rows))
+
+
+class IndependentReadbacks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.web = WebFixture(Path(tmp.name).resolve(), dict(DEFAULT_POLICY, minimumPassPercent=95))
+        self.addCleanup(self.web.close)
+        self.web.enroll()
+        self.intent, self.adapter = self.web.candidate("b", 14)
+        self.rid = request_id(self.intent)
+
+    def view(self, now=150):
+        source = {"id": "host", "owner": "release", "kind": "host", "reference": {"kind": "opaque", "id": "safe"},
+                  "availability": "partial", "from": 130, "through": 150}
+        value = planned_target(self.web.receiver, self.rid, application="example", component="web",
+                               candidate_version="fixture-b", source=source)
+        return monitor(dict(schema="deploy-monitor-input@1", dataKind="synthetic", window=dict(start=100, end=150),
+                            targets=[value]), now=now)
+
+    def test_failure_has_exact_reference_coverage_and_no_cross_check_acceptance(self):
+        web = self.web
+        web.submit(self.intent, self.adapter)
+        def score(intent, binding):
+            proof = web.acceptance(intent, binding)
+            return dict(proof, checks={"business": {"passed": 9, "total": 10}}, terminal=True)
+        self.adapter.acceptance = score
+        self.assertEqual(web.receiver.collect(self.rid, self.adapter)["phase"], "blocked")
+        before = web.ledger.db.total_changes
+        view = self.view()
+        rows = {r["name"]: r for r in view["targets"][0]["progress"]["steps"]}
+        self.assertEqual(rows["health"]["state"], "pass")
+        self.assertEqual(rows["business"]["state"], "fail")
+        self.assertEqual(rows["business"]["coverage"], "partial")
+        self.assertEqual(rows["business"]["nextAction"], "inspect-original-failure")
+        self.assertEqual(len(rows["business"]["relatedEventIds"]), 1)
+        self.assertIn(rows["business"]["receiptSha256"], render(view))
+        self.assertIn("inspect-original-failure", render_html(view))
+        self.assertEqual(web.ledger.db.total_changes, before)
+        self.assertEqual(web.finish(*web.candidate("a", 15, 1, "rollback"))["phase"], "accepted")
+
+    def test_missing_unknown_and_stale_stay_distinct_from_durable_receipt(self):
+        web = self.web
+        web.submit(self.intent, self.adapter)
+        self.assertTrue(all(row["state"] == "missing" for row in self.view()["targets"][0]["progress"]["steps"]))
+        def partial(intent, binding):
+            return dict(binding, matched=True, checks={"business": "unknown"}, terminal=False)
+        with patch.object(self.adapter, "acceptance", partial):
+            self.assertEqual(web.receiver.collect(self.rid, self.adapter)["phase"], "observe-only")
+        steps = self.view()["targets"][0]["progress"]["steps"]
+        self.assertEqual({r["name"]: r["state"] for r in steps},
+                         {"business": "unknown", "health": "pass", "original-receipt": "unknown"})
+        self.assertEqual(web.receiver.collect(self.rid, self.adapter)["phase"], "accepted")
+        later = self.view(now=150 + DEFAULT_POLICY["freshnessSeconds"] + 1)
+        states = {r["name"]: r["state"] for r in later["targets"][0]["progress"]["steps"]}
+        self.assertEqual(states, {"business": "stale", "health": "stale", "original-receipt": "pass"})
+        self.assertFalse(later["authorizesMutation"])
+
+    def test_missing_tool_receipt_does_not_repeat_install_or_notify(self):
+        tool = OfflineTool(self.web.home)
+        intent = tool.intent(self.web.target, 13, self.web.settings)
+        rid = request_id(intent)
+        before = self.web.ledger.checkpoint(self.web.target)
+        self.web.submit(intent, tool)
+        path = self.web.home / rid / "inactive/qualification.json"
+        original = path.read_bytes()
+        path.unlink()
+        self.web.reopen()
+        self.assertEqual(self.web.receiver.collect(rid, tool)["phase"], "observe-only")
+        with patch.object(tool, "apply") as install:
+            self.assertEqual(self.web.receive(intent, tool)["disposition"], "readback-only")
+            install.assert_not_called()
+        api = Mock()
+        issue = dict(number=13, issuer="fixture-issue", repositoryId="forge:control", comments=0)
+        with self.assertRaisesRegex(Block, "ORIGINAL_TERMINAL_REQUIRED"):
+            notify(self.web.receiver, rid, issue=issue, notifier_id=31, api=api)
+        path.write_bytes(original)
+        self.assertEqual(self.web.receiver.collect(rid, tool)["outcome"], "change-verified")
+        with self.assertRaisesRegex(Block, "ORIGINAL_TERMINAL_REQUIRED"):
+            notify(self.web.receiver, rid, issue=dict(issue, number=14), notifier_id=31, api=api)
+        api.assert_not_called()
+        self.assertEqual(self.web.ledger.checkpoint(self.web.target), before)
