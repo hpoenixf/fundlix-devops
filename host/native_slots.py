@@ -99,7 +99,6 @@ class NativeSlots:
         return self.read_slot(target)
 
     def _select(self, digest):
-        self.read_slot(digest)
         with tempfile.TemporaryDirectory(dir=self.root) as temp:
             link = Path(temp) / 'next'
             link.symlink_to(digest)
@@ -139,20 +138,27 @@ class NativeSlots:
         self._commit_selection(before, target)
         return dict(result, current=target)
 
-    def select_installed(self, expected_current, target):
+    def select_installed(self, expected_current, target, *, reauthorize):
         """Claimant already verified deployment or rollback and recorded install."""
         require(self.current() == expected_current and target != expected_current, 'SELECTION_DRIFT')
-        self.read_slot(target)
-        self._commit_selection(expected_current, target)
+        require(callable(reauthorize), 'LOCAL_CHECKS_REQUIRED')
+        self._commit_selection(expected_current, target, reauthorize=reauthorize)
 
-    def _commit_selection(self, before, target):
+    def _commit_selection(self, before, target, *, reauthorize=None):
         require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
+        self.read_slot(target)
+        if reauthorize is not None:
+            require(reauthorize() is None, 'AUTHORIZATION_CHANGED')
         try:
             self._select(target)
             require(self.current() == target, 'READBACK_FAILED')
             require(self.verify_idle() is None, 'UNIT_NOT_IDLE')
+            if reauthorize is not None:
+                # Still idle. Restore selection on refusal before any handoff.
+                require(reauthorize() is None, 'AUTHORIZATION_CHANGED')
         except Exception:
             try:
+                self.read_slot(before)
                 self._select(before)
                 require(self.current() == before, 'READBACK_FAILED')
                 require(self.verify_idle() is None, 'UNIT_NOT_IDLE')

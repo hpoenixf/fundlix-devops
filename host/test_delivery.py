@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -102,6 +103,63 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(op.receiver.collect(self.rid, adapter)["phase"], "observe-only")
         self.assertFalse(op.ledger.original(op.target, self.rid)["switched"])
         self.assertEqual(op.receiver.collect(self.rid, adapter)["phase"], "accepted")
+        self.assertEqual(op.starts, 2)
+
+    def test_grant_expiring_during_running_probe_never_selects_or_starts(self):
+        op = self.op
+        link = op.root / "current"
+        before = link.lstat().st_ino
+
+        def delayed(*args):
+            live = op.running(*args)
+            op.receiver.clock = lambda: self.intent["expiresAt"]
+            return live
+
+        with patch.object(self.adapter, "running", delayed):
+            reply = op.submit(self.intent, self.adapter)
+        self.assertEqual((reply["phase"], reply["unresolvedStep"]), ("observe-only", "switch"))
+        self.assertEqual((op.starts, link.lstat().st_ino), (1, before))
+        op.reopen()
+        self.assertEqual(op.receive(self.intent, self.adapter)["disposition"], "readback-only")
+        self.assertEqual(op.receiver.collect(self.rid, self.adapter)["phase"], "observe-only")
+        self.assertEqual(op.starts, 1)
+
+    def test_revoked_during_idle_check_keeps_selection_and_running_unit(self):
+        self.adapter.slots.verify_idle = self.op.grants.clear
+        with patch.object(self.adapter.slots, "_select") as switch:
+            self.assertEqual(self.op.submit(self.intent, self.adapter)["phase"], "observe-only")
+            switch.assert_not_called()
+        self.assertEqual(self.op.starts, 1)
+
+    def test_revoked_after_selection_restores_while_still_idle_before_handoff(self):
+        op = self.op
+        old = self.initial["active"]["digest"]["value"]
+        seen = []
+
+        def check():
+            seen.append(os.readlink(op.root / "current"))
+            if seen[-1] != old:
+                op.grants.clear()
+
+        self.adapter.slots.verify_idle = check
+        self.assertEqual(op.submit(self.intent, self.adapter)["phase"], "observe-only")
+        self.assertEqual(seen, [old, self.intent["artifact"]["digest"]["value"], old])
+        self.assertEqual((self.adapter.slots.current(), op.starts), (old, 1))
+        self.assertEqual(op.ledger.checkpoint(op.target), self.initial)
+
+    def test_loss_of_timing_evidence_cannot_undo_settlement(self):
+        op = self.op
+        def fail_timing(action, table, *_):
+            if action == sqlite3.SQLITE_INSERT and table == "receiver_timing":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        op.ledger.db.set_authorizer(fail_timing)
+        result = op.finish(self.intent, self.adapter)
+        self.assertEqual((result["phase"], result["usage"]["recording"]), ("accepted", "unconfirmed"))
+        op.reopen()
+        self.assertIsNone(op.receiver.status(self.rid)["measuredTotal"])
+        self.assertEqual(op.receive(self.intent, self.adapter)["disposition"], "readback-only")
         self.assertEqual(op.starts, 2)
 
     def test_drift_before_switch_preserves_the_previous_selection(self):

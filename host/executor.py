@@ -79,7 +79,7 @@ class Executor:
         return (digest(spec) == intent["plan"]["reviewSha256"] and spec["revision"] == asset["revision"]
                 and spec["repositoryId"] == asset["repositoryId"])
 
-    def activate(self, intent, checkpoint):
+    def activate(self, intent, checkpoint, *, reauthorize):
         if intent["operation"] == "rollback":
             need(checkpoint["previous"] == intent["artifact"], "PREVIOUS_RELEASE_UNVERIFIED")
         before, after = (a["digest"]["value"] for a in (checkpoint["active"], intent["artifact"]))
@@ -90,7 +90,7 @@ class Executor:
         need(type(live) is dict and live.get("runningSlot") == before and live.get("matched") is True
              and live.get("activationId") == checkpoint["activationId"]
              and all(live.get(k) == v for k, v in question.items()), "PREDECESSOR_DRIFT")
-        self.slots.select_installed(before, after)
+        self.slots.select_installed(before, after, reauthorize=reauthorize)
         # The stable launcher remains outside the selected slot. Lost acknowledgement
         # means readback only, never call it again or infer a safe reverse switch.
         self.handoff(request_id(intent), after, intent["plan"]["policy"]["timeoutSeconds"])

@@ -22,7 +22,7 @@ class Adapter(Protocol):
 class Release(Adapter, Protocol):
     def install(self, intent, checkpoint): ...
     def installed(self, intent): ...
-    def activate(self, intent, checkpoint): ...
+    def activate(self, intent, checkpoint, *, reauthorize): ...
 
 
 class Change(Adapter, Protocol):
@@ -159,7 +159,7 @@ class Delivery:
                 self._authorized(intent)
                 if adapter.kind == "executor":
                     checkpoint["activationId"] = self._activation(intent)
-                adapter.activate(intent, checkpoint)
+                adapter.activate(intent, checkpoint, reauthorize=lambda: self._authorized(intent))
             result = self.ledger.lookup(rid)
         except Exception:
             # Never retry an effect on a lost response or leak adapter diagnostics.

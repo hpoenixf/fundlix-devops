@@ -73,6 +73,12 @@ class PlannedMonitor(unittest.TestCase):
         self.assertTrue(after["progress"]["allCurrentAndPassing"])
         self.assertEqual({e["step"] for e in after["events"] if e["at"] == 995}, {"health", "capability"})
         self.assertEqual(receiver.history(self.rid, limit=1), receiver.history(self.rid)[-1:])
+        status = receiver.status(self.rid)
+        self.assertEqual(status["measuredStages"]["observation"]["calls"], 130)
+        self.op.reopen()
+        self.op.receive(self.intent, self.adapter)
+        self.op.receiver.collect(self.rid, self.adapter)
+        self.assertEqual(self.op.receiver.status(self.rid), status)
         self.assertEqual(self.op.starts, 2)
 
     def test_maximum_check_set_and_optional_diagnostics_leave_room_for_receipt(self):

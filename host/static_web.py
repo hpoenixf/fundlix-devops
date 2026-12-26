@@ -46,8 +46,9 @@ class StaticWeb:
         pin = intent["artifact"]["digest"]
         return self.call(intent, "read", target=pin["value"])["digest"] == pin
 
-    def activate(self, intent, checkpoint):
+    def activate(self, intent, checkpoint, *, reauthorize):
         previous = checkpoint["previous"]
+        reauthorize()
         self.call(intent, "select", operation=intent["operation"],
                   target=intent["artifact"]["digest"]["value"], expectedCurrent=checkpoint["active"]["digest"]["value"],
                   previous=previous["digest"]["value"] if previous else None)
