@@ -1,0 +1,45 @@
+{
+  "schema": "delivery-status@1",
+  "requestId": "e9c4650c83be19073240f17cf7756016bd7d6521749360e65cf89190c9e78000",
+  "kind": "executor",
+  "operation": "deploy",
+  "phase": "accepted",
+  "outcome": "checks-passed",
+  "installationObserved": true,
+  "switchObserved": true,
+  "generation": 0,
+  "selectionState": "superseded",
+  "selectedGeneration": 2,
+  "selectedArtifactSha256": "9c45a1a9561a530fb6ee8fc9e52f34704a77c69eb4754e91b60a11d4b79c1903",
+  "artifactSha256": "ef59dc702da7191285739023635c3509d3d4321ff5ec9505836ac6c0aa172776",
+  "policySha256": "893fbc836f552a1e06d6a5e13e550b4650184dc29e7e0c6ee1bc8418338e31d6",
+  "notification": "confirmed",
+  "latestObservation": {
+    "checks": {
+      "capability": "pass",
+      "health": "pass"
+    },
+    "matched": true,
+    "observedAt": 150,
+    "receiptSha256": "a87b81e256746c950119734b36b7d84f75d3d8b863cc2ccf5dd0e8958cce29f1",
+    "terminal": false
+  },
+  "measuredStages": {
+    "execution": {
+      "calls": 1,
+      "elapsedMs": 11
+    },
+    "observation": {
+      "calls": 1,
+      "elapsedMs": 21
+    }
+  },
+  "measuredTotal": {
+    "elapsedMs": 32,
+    "estimatedMicros": 2,
+    "billedMicros": null,
+    "budgetMicros": 100000,
+    "overBudget": false
+  },
+  "authorizesMutation": false
+}

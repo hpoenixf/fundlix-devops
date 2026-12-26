@@ -1,0 +1,113 @@
+"""Costs consume saved status, including missing measurements, without a running receiver."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from demo.usage import Conflict, LIMIT, summarize
+from host.delivery import usage
+from protocol.deploy_protocol import Block, digest
+
+
+def sample(name):
+    return json.loads((ROOT / "demo/examples" / name).read_text())
+
+
+class SavedUsage(unittest.TestCase):
+    def setUp(self):
+        self.web = sample("usage-web.synthetic.json")
+        self.receiver = sample("usage-receiver.synthetic.json")
+
+    def test_saved_reports_reordered_and_duplicated_are_not_inflated(self):
+        a, b = self.web, self.receiver
+        duplicate = dict(reversed(list(a.items())))
+        report = summarize([a, b, duplicate])
+        self.assertEqual(report, summarize([duplicate, a, b]))
+        self.assertEqual(report["duplicateCopies"], {a["requestId"]: 1})
+        self.assertEqual(report["uniqueRequests"], 2)
+        self.assertEqual(report["recordedStageSubtotals"]["execution"],
+                         dict(measuredRequests=2, missingRequests=0, calls=2, elapsedMs=191))
+        self.assertEqual(report["recordedStageSubtotals"]["observation"]["elapsedMs"], 240)
+        self.assertEqual(report["recordedStageSubtotals"]["registration"],
+                         dict(measuredRequests=0, missingRequests=2, calls=None, elapsedMs=None))
+        self.assertEqual((report["estimatedRequests"], report["billedRequests"]), (2, 0))
+        self.assertFalse(report["authorizesMutation"])
+
+    def test_partial_measurement_keeps_observe_only_and_actual_zero_distinct(self):
+        pending = dict(self.web, phase="observe-only", outcome="unconfirmed", selectionState="unconfirmed",
+                       measuredStages={}, measuredTotal=None)
+        settings = dict(sample("policy.json"), rateMicrosPerSecond=500, budgetMicros=0)
+        other = dict(self.receiver, policySha256=digest(settings),
+                     measuredStages={"observation": {"calls": 3, "elapsedMs": 0}},
+                     measuredTotal=usage(settings, 0, billed_micros=0))
+        third = dict(self.receiver, requestId="e"*64)
+        report = summarize([pending, other, third])
+        self.assertEqual((report["estimatedRequests"], report["billedRequests"]), (2, 1))
+        self.assertEqual(report["recordedStageSubtotals"]["execution"]["missingRequests"], 2)
+        self.assertEqual(report["recordedStageSubtotals"]["observation"]["calls"], 4)
+        rows = {r["requestId"]: r for r in report["requests"]}
+        self.assertEqual(rows[pending["requestId"]]["recordedPhase"], "observe-only")
+        self.assertIsNone(rows[pending["requestId"]]["recordedUsage"])
+        self.assertEqual(rows[other["requestId"]]["recordedUsage"]["billedMicros"], 0)
+        self.assertNotIn("billedMicros", report)
+        self.assertNotIn("estimatedMicros", report)
+
+    def test_different_policies_and_bill_are_preserved_per_request_only(self):
+        settings = dict(sample("policy.json"), rateMicrosPerSecond=1000, budgetMicros=5)
+        other = dict(self.receiver, policySha256=digest(settings),
+                     measuredTotal=usage(settings, 32, billed_micros=3))
+        result = summarize([other, self.web])
+        self.assertEqual(result["billedRequests"], 1)
+        self.assertEqual(result["estimatedRequests"], 2)
+        by_id = {r["requestId"]: r for r in result["requests"]}
+        self.assertEqual(by_id[other["requestId"]]["recordedUsage"], other["measuredTotal"])
+        self.assertEqual(by_id[self.web["requestId"]]["recordedUsage"], self.web["measuredTotal"])
+        self.assertFalse(any("Micros" in key for key in result))
+
+    def test_any_conflicting_original_is_reported_even_when_totals_agree(self):
+        for field in ("artifactSha256", "policySha256", "selectedArtifactSha256"):
+            with self.subTest(field=field), self.assertRaisesRegex(Conflict, self.web["requestId"]):
+                summarize([self.web, dict(self.web, **{field: "0"*64})])
+        changed = deepcopy(self.web)
+        changed["latestObservation"]["receiptSha256"] = "f"*64
+        with self.assertRaises(Conflict):
+            summarize([self.web, changed])
+
+    def test_bad_timings_and_unbounded_input_are_rejected(self):
+        for bad in ({"calls": True}, {"calls": 0}, {"elapsedMs": 1}, {"elapsedMs": -1}):
+            changed = deepcopy(self.web)
+            changed["measuredStages"]["execution"].update(bad)
+            with self.assertRaises(Block):
+                summarize([changed])
+        for records in ([], [self.web]*(LIMIT+1), [dict(self.web, measuredTotal=None)],
+                        [dict(self.web, authorizesMutation=True)]):
+            with self.assertRaises(Block):
+                summarize(records)
+
+    def test_cli_reads_only_saved_files_and_never_emits_raw_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            a, b = home/"a", home/"b"
+            def read(*paths):
+                return subprocess.run([sys.executable, "-I", "-B", str(ROOT/"demo/usage.py"), *paths],
+                                      cwd=home, capture_output=True, timeout=5, env={"PATH": ""})
+            a.write_text(json.dumps(self.web))
+            b.write_text(json.dumps(self.receiver))
+            original = {f: f.read_bytes() for f in home.iterdir()}
+            ok = read(a, b, a)
+            self.assertEqual(ok.returncode, 0)
+            self.assertEqual(json.loads(ok.stdout), summarize([self.web, self.receiver, self.web]))
+            self.assertEqual({f: f.read_bytes() for f in home.iterdir()}, original)
+            b.write_text(json.dumps(dict(self.web, latestObservation={"private": "PRIVATE-TEST"})))
+            conflict = read(a, b)
+            self.assertEqual((conflict.returncode, conflict.stdout), (2, b""))
+            self.assertEqual(conflict.stderr.decode().strip(), "USAGE_CONFLICT " + self.web["requestId"])
+            for bad in ("{}", "PRIVATE-TEST", '{"x":1,"x":2}', "a"*8193):
+                b.write_text(bad)
+                failed = read(a, b)
+                self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (2, b"", b"USAGE_INPUT_INVALID\n"))
