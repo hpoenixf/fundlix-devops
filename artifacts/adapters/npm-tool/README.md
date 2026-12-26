@@ -49,3 +49,18 @@ For each release record the actual repository, workflow/run ID, runner class, ru
 ### Hosts that deny writable/executable memory
 
 For an already enrolled non-root **qualification of a fixture-only CLI**, start the same adapter with `node --jitless artifacts/adapters/npm-tool/check.mjs …`. This explicitly keeps V8 JIT off in the npm installer and installed CLI too. It never copies arbitrary `NODE_OPTIONS` or derives flags from the submitted package. Ordinary invocations are unchanged. Expect lower CPU performance and possible incompatibility with tools requiring WebAssembly/JIT; report qualification failure rather than relaxing the host's memory policy. This does not configure a live host, grant access, start the evaluator, or authorize model traffic.
+
+## If an inactive check fails
+
+From the repository root run `node --test artifacts/adapters/npm-tool/check.test.mjs`. These tests create disposable local packages. The negative tests **pass** when the adapter rejects the package or check as expected. Run only these synthetic fixtures for reproduction.
+
+The following results were observed with the fictional CLI returning `{"result":{"ok":true}}`. The first row uses an empty expectation in a disposable copy of the profile. The other failures are covered by the [checked-in fixtures](check.test.mjs).
+
+| Input change | First failed stage and CLI code | What remained in the new slot |
+| --- | --- | --- |
+| `expect: {}` | Profile, `INVALID_EXPECTATION` | No slot created |
+| Correct registry integrity, wrong approved SHA-256 | Archive, `APPROVED_DIGEST_MISMATCH` | No verified archive or install |
+| Declare a runtime dependency | Package shape, `DEPENDENCIES_NOT_SUPPORTED` | `verified.tgz`, no tool |
+| Require `"result.ok": false` | Installed smoke result, `SMOKE_FIELD_MISMATCH` | Verified archive and installed tool |
+
+Each failed CLI run exited 1 with empty stdout and no `qualification.json`. Check the approved digest, package manifest or declared scalar against the **original** request at the indicated stage. Keep the slot intact. If the result or response is missing, read back that request and its evidence before considering a separately authorized new attempt. Never overwrite the slot, weaken an expectation to make it pass or switch a service to troubleshoot. Even a successful receipt applies only to the inactive tool.
