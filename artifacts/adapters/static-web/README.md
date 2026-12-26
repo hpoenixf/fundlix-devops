@@ -50,3 +50,18 @@ The same slot selector and HTTP readback also support an enrolled **flat asset p
 The controller's trusted resolver independently verifies the source archive, then supplies only that profile's regular local files and a manifest: sorted by ASCII filename, each record has ordered fields `{byteLength,name,sha256}`. Content identity is SHA-256 of the compact UTF-8 JSON array of those records. No payload-supplied URL or extra file is admitted; not even the manifest is placed in the public document root. Supply `install({files: filenameToLocalPath, manifest, digest})`, then the same `select` (expected active digest from the existing ledger). Observe a fixed directory URL ending in `/`: each actual HTTP 200 and body digest/length is checked, and each asset must have its correct HTML, CSS or JavaScript MIME. This catches partial deployment and a login page or proxy fallback served in place of a module. One readback covers the exact active artifact, not a new model run or browser interaction.
 
 Enroll one exact profile for a target; changing its file set/profile or returning to a differently shaped artifact is an explicit compatibility change for the operator/controller, not a silent selector migration. An application that needs a backend or authentication must use its authorized Web service adapter, not place private inputs in this static profile.
+
+### Planned receiver for an enrolled bundle
+
+Run the same [offline exercise](../../../DELIVERY.md) with the flat bundle profile, then the failure cases.
+
+```sh
+python3 -I -B demo/upgrade.py --bundle
+python3 -B -m unittest -v host.test_planned_bundle
+```
+
+The last two receipts correspond to the Web switch and authorized return. A and B have **identical HTML** but different CSS and module bytes. The fixture observed the B manifest beginning `1c94ef79` and the return to A beginning `08242fa8`. For each acceptance the slot adapter read all three resources and the independent consumer checked the page's title and resource references separately. It does not evaluate JavaScript. Without `--bundle` the single-page digest and flow are unchanged.
+
+For an enrolled binding, supply [StaticWebBundle](../../../host/static_web.py) with the same operator-owned root, runtime, fixed directory URL and independent acceptance callback as the page binding, plus the installed `profile` and approved `manifest`. Bind the profile to the target at enrollment. The reviewed JSON object has fields `repositoryId`, `revision` and `files`, where `files` is the canonical manifest array above. Bind its digest to the review, the exact archive digest to transport and the manifest digest to the deployable identity. Only the approved regular members enter the temporary staging directory. The existing JS slots still own installation, selection and every HTTP observation.
+
+A missing stylesheet, stale module, wrong MIME type or partial result left the fixture in `observe-only`. Correcting the served response and collecting the same request settled it without a second install or switch. A conclusive business failure blocked acceptance even when every asset matched. An incompatible profile requires operator reconciliation and separate enrollment. Do not widen an existing target or roll it back across profiles.

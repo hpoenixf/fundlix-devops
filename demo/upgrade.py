@@ -109,7 +109,7 @@ def snapshot(operator, folder):
         operator.ledger.db.backup(copy)
 
 
-def exercise(root, settings, *, save_state=None):
+def exercise(root, settings, *, save_state=None, bundle=False):
     # Fixture modules load their own example JSON. A validation-only run must
     # still work when someone is editing those files or they are unavailable.
     from demo.adapters import OfflineTool, WebFixture
@@ -135,7 +135,7 @@ def exercise(root, settings, *, save_state=None):
         starts = op.starts
         snapshot(op, save_state)
 
-    with closing(WebFixture(website, settings)) as web, closing(SyntheticSQLite()) as db:
+    with closing(WebFixture(website, settings, bundle=bundle)) as web, closing(SyntheticSQLite()) as db:
         web.enroll()
         baseline = web.ledger.checkpoint(web.target)
         config = Configuration(website / "settings.json")
@@ -175,6 +175,7 @@ def reference_view():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, help="policy for the full synthetic exercise")
+    parser.add_argument("--bundle", action="store_true", help="use the enrolled HTML, CSS and module fixture")
     parser.add_argument("--save-state", type=Path, help="save synthetic readback snapshots in a new private directory")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--validate-policy", type=Path, metavar="FILE",
@@ -183,7 +184,7 @@ def main():
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     args = parser.parse_args()
     if args.validate_policy is not None:
-        if args.save_state is not None or args.policy is not None:
+        if args.save_state is not None or args.policy is not None or args.bundle:
             parser.error("validation cannot run an exercise or save state")
         try:
             pin = policy(config_json(args.validate_policy))
@@ -198,7 +199,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as folder:
             summary, view = exercise(Path(folder).resolve(), config_json(args.policy or HERE / "examples/policy.json"),
-                                     save_state=args.save_state)
+                                     save_state=args.save_state, bundle=args.bundle)
         print(json.dumps(view if args.monitor else summary, indent=2))
     except Exception as exc:
         from protocol.deploy_protocol import Block
