@@ -1,0 +1,44 @@
+# Install only in the existing protected control repository. See GITHUB.md.
+name: Register an approved Issue
+on:
+  workflow_call:
+    inputs:
+      approved_reference:
+        type: string
+        required: true
+      acknowledged_parent:
+        type: string
+        required: true
+    outputs:
+      request_id:
+        value: ${{ jobs.register.outputs.request_id }}
+      queue_commit:
+        value: ${{ jobs.register.outputs.queue_commit }}
+
+permissions: {}
+jobs:
+  register:
+    if: >-
+      github.event_name == 'issues' && github.event.action == 'opened' &&
+      github.event.repository.private && !github.event.issue.pull_request &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    outputs:
+      request_id: ${{ steps.enqueue.outputs.requestId }}
+      queue_commit: ${{ steps.enqueue.outputs.queueCommit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - id: enqueue
+        env:
+          ISSUE_ACTION: ${{ github.event.action }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PRIVATE_CONTROL: ${{ github.event.repository.private }}
+          APPROVED_REFERENCE: ${{ inputs.approved_reference }}
+          ACKNOWLEDGED_PARENT: ${{ inputs.acknowledged_parent }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: python3 -I -B host/github_registration.py
