@@ -353,9 +353,6 @@ class Ledger:
                 projected = admission_reader(json.loads(canonical(target)), json.loads(serialized),
                             admission_contract().admission_binding(target,request,request_id))
                 admission = json.loads(canonical(projected))
-        if new and admission_clock is not None:
-            need(callable(admission_clock), "ADMISSION_CLOCK_REQUIRED")
-            now=admission_clock()
         with self.write():
             existing = self.db.execute("SELECT intent FROM requests WHERE id=?", (request_id,)).fetchone()
             if existing:
@@ -363,6 +360,11 @@ class Ledger:
                 if new:
                     need(canonical(self.authorization(request_id)) == verification, "AUTHORIZATION_EVIDENCE_CHANGED")
                 return {**self.lookup(request_id), "disposition": "readback-only"}
+            # Waiting for BEGIN IMMEDIATE can outlive an otherwise fresh proof.
+            # Sample only after taking the claim lock; replays need no admission clock.
+            if new and admission_clock is not None:
+                need(callable(admission_clock), "ADMISSION_CLOCK_REQUIRED")
+                now=admission_clock()
             need(not self._is_activation(request_id) and not self.db.execute("SELECT 1 FROM actual_activations WHERE origin=?", (request_id,)).fetchone(), "ENROLLMENT_ORIGIN_USED")
             live = self.db.execute("SELECT * FROM targets WHERE id=?", (target["target"],)).fetchone()
             need(live and live["manifest"] == target_hash and live["generation"] == request["generation"], "TARGET_BINDING_CHANGED")

@@ -265,6 +265,48 @@ class ClaimTests(unittest.TestCase):
         self.assertIsNone(self.db.lookup(request_id(i)))
         self.assertEqual(self.claim(a,i,cost=self.cost(a,i))["disposition"],"first-claim")
 
+    def test_contended_claim_rechecks_clock_inside_write_lock(self):
+        a=self.target("race-expiry"); i=self.wanted(a,"first")
+        ready=threading.Event(); start=threading.Event(); waiting=threading.Event()
+        clock={"now":150}
+
+        def claimant():
+            db=Ledger(self.path)
+            try:
+                # Observe the real second connection attempting BEGIN IMMEDIATE,
+                # not a mock of the ledger transaction or its lock.
+                db.db.set_trace_callback(lambda sql: waiting.set()
+                                         if sql == "BEGIN IMMEDIATE" else None)
+                ready.set()
+                self.assertTrue(start.wait(5))
+                return db.claim(a,i,now=150,authority_check=self.auth,
+                    predecessor_observation=db.checkpoint(a)["activation"],
+                    admission_reader=lambda t,r,q:synthetic_admission(t,r,q,now=150,cost=self.cost(t,r)),
+                    admission_clock=lambda:clock["now"])
+            finally:
+                db.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            future=ex.submit(claimant)
+            self.assertTrue(ready.wait(5))
+            with self.db.write():
+                start.set()
+                self.assertTrue(waiting.wait(5))
+                clock["now"]=171  # Both independent observations aged beyond 20 seconds.
+                self.assertIsNone(self.db.lookup(request_id(i)))
+            with self.assertRaisesRegex(Block,"CAPACITY_UNCONFIRMED"):
+                future.result(timeout=5)
+        self.reopen()
+        for table in ("requests","effect_claims","resource_claims","cost_reservations","phase_outbox"):
+            self.assertEqual(self.db.db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+
+        self.assertEqual(self.claim(a,i,cost=self.cost(a,i))["disposition"],"first-claim")
+        reader=Mock(side_effect=AssertionError("no re-admission"))
+        replay_clock=Mock(side_effect=AssertionError("no replay admission clock"))
+        self.assertEqual(self.db.claim(a,i,now=150,authority_check=self.auth,
+            admission_reader=reader,admission_clock=replay_clock)["disposition"],"readback-only")
+        reader.assert_not_called(); replay_clock.assert_not_called()
+
     def test_same_package_readback_does_not_request_cost_or_capacity(self):
         a=self.target("one"); i=self.wanted(a,"first")
         self.claim(a,i); self.finish(a,i)
