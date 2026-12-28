@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import unittest
 import json
+from unittest.mock import patch
+import smoke
 
 from smoke import Fault, PROTOCOL_PIN, VERIFIER_PIN, exact_source, make_release, verify, LocalFixture, package_bytes, read_descriptor_package
 
@@ -44,8 +46,63 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(result['workerStarts'], result['workerStops'])
         self.assertEqual(result['workerStarts'], 3)
         self.assertEqual(result['duplicatesRedispatched'], 0)
+        self.assertTrue(result['recoveredAfterActivation'])
         self.assertFalse(result['productionQualification'])
         self.assertEqual(set(HERE.glob('synthetic-run-*')), before)
+
+    def test_lost_switch_receipt_cannot_trust_a_pointer_or_redispatch(self):
+        activate, probe = LocalFixture.activate, LocalFixture.async_probe
+        proto = smoke.load_protocol(PROTOCOL)
+        cfg = smoke.load_configuration(HERE/'examples/synthetic.json')
+        for fault in ('missing-pointer', 'wrong-binding', 'missing-probe', 'wrong-total', 'stopped'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=self.home) as work:
+                root = Path(work)
+                effects = []
+
+                def interrupt(adapter, identity, rid):
+                    activate(adapter, identity, rid)
+                    effects.append((adapter.installs, adapter.starts))
+                    if rid == 'fixture-baseline':
+                        return
+                    pointer = root/'active.json'
+                    if fault == 'missing-pointer':
+                        pointer.unlink()
+                    if fault == 'wrong-binding':
+                        data = json.loads(pointer.read_bytes())
+                        pointer.write_text(json.dumps(dict(data, requestId='other')))
+                    if fault == 'stopped':
+                        adapter.cleanup()
+
+                def readback(adapter, identity, rid, total):
+                    result = probe(adapter, identity, rid, total)
+                    if rid != 'fixture-baseline':
+                        path = root/('probe-' + rid + '.json')
+                        if fault == 'missing-probe':
+                            path.unlink()
+                        if fault == 'wrong-total':
+                            path.write_text(json.dumps(dict(json.loads(path.read_bytes()), total=13)))
+                    return result
+
+                with patch.object(LocalFixture, 'activate', interrupt), patch.object(LocalFixture, 'async_probe', readback):
+                    with self.assertRaises((Fault, FileNotFoundError)):
+                        smoke.run(root, PROTOCOL, VERIFIER, shutil.which('node'), cfg)
+                self.assertEqual(effects, [(1, 1), (2, 2)])
+                db = proto.Ledger(root/'ledger.sqlite3')
+                try:
+                    row, = db.db.execute('SELECT * FROM requests')
+                    self.assertEqual((row['phase'], row['installed'], row['switched']), ('observe-only', 1, 0))
+                    self.assertEqual(db.db.execute('SELECT generation FROM targets').fetchone()[0], 0)
+                    intent = json.loads(row['intent'])
+                    target = dict(schema='deploy-target@1', target=intent['target'], environment='isolated',
+                                  repositoryId=smoke.REPO, authorityRef='private-fixture-operator',
+                                  adapterRef='local-data-fixture', acceptanceChecks=sorted(smoke.FIXTURE_CHECKS), rollback=True)
+                    self.assertEqual(db.claim(target, intent, now=300, authority_check=lambda *_: True)['disposition'],
+                                     'readback-only')
+                    other = dict(intent, origin=dict(intent['origin'], eventId='second'))
+                    with self.assertRaisesRegex(proto.Block, 'ACTIVE_REQUEST_REQUIRES_READBACK'):
+                        db.claim(target, other, now=150, authority_check=lambda *_: True)
+                finally:
+                    db.close()
 
     def test_public_checkout_cold_copy_has_the_same_one_command(self):
         demo = self.home / 'demo'

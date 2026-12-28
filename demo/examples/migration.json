@@ -1,0 +1,19 @@
+{
+  "schema": "migration@1",
+  "dialect": "sqlite",
+  "transaction": "single",
+  "backup": "memory-snapshot",
+  "recovery": "rollback-before-commit",
+  "steps": [
+    {
+      "id": 1,
+      "sql": "CREATE TABLE sample (id INTEGER PRIMARY KEY)",
+      "sha256": "703ab902bd79df9f60c5b2d0ee59f4e193f8867efb9f739e8a21fe6e7882d266"
+    },
+    {
+      "id": 2,
+      "sql": "ALTER TABLE sample ADD COLUMN label TEXT",
+      "sha256": "72af8dc1c2a546eec95c3ce9023d96d9137414301c1951fc80abd9f2d354e799"
+    }
+  ]
+}

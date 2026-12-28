@@ -11,15 +11,20 @@ def require(condition, code):
         raise ValueError(code)
 
 
-def send_receipt(issue, marker, body, notifier_id, api):
+def send_receipt(issue, marker, body, notifier_id, api, *, observe_only=False):
     n = issue['number']
-    if issue['comments']:
+    count = issue['comments']
+    require(type(count) is int and count >= 0, 'CHECK_COMMENTS')
+    if count:
         comments = api(n, '/comments?per_page=100')
-        require(len(comments) == issue['comments'], 'CHECK_COMMENTS')
-        for comment in comments:
-            if comment['user']['id'] == notifier_id and marker in (comment.get('body') or ''):
-                require(comment['body'] == body, 'RESULT_CONFLICT')
-                return 'already_sent'
+        require(len(comments) == count, 'CHECK_COMMENTS')
+        hits = [comment for comment in comments if comment['user']['id'] == notifier_id
+                and marker in (comment.get('body') or '')]
+        if hits:
+            require(len(hits) == 1 and hits[0]['body'] == body, 'RESULT_CONFLICT')
+            return 'already_sent'
+    if observe_only:
+        return 'unconfirmed'
     posted = api(n, '/comments', body)
     require(posted['user']['id'] == notifier_id and posted['body'] == body, 'UNCONFIRMED')
     return 'sent'

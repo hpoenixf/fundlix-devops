@@ -7,13 +7,13 @@ dependency. This is not the Eval verifier or an actual provider evaluation.
 import copy
 import hashlib
 import json
-import subprocess
 import unittest
 
 from protocol.acceptance_evidence import (
     inspect_independent_evidence, independent_progress, synthetic_acceptance_receipt_check,
 )
 from protocol.deploy_protocol import Block, Ledger, canonical, digest, manifest
+from demo.local_delivery import VERIFY, node
 
 SIGN = """
 const fs=require('node:fs'), c=require('node:crypto');
@@ -25,19 +25,6 @@ process.stdout.write(JSON.stringify({
   signature:c.sign(null,Buffer.from(message),signer.privateKey).toString('base64')
 }));
 """
-VERIFY = """
-const fs=require('node:fs'), c=require('node:crypto');
-const {message,signature,publicKey}=JSON.parse(fs.readFileSync(0,'utf8'));
-const key=c.createPublicKey(publicKey), sig=Buffer.from(signature,'base64');
-process.stdout.write(JSON.stringify(key.asymmetricKeyType==='ed25519'&&sig.length===64&&
-  sig.toString('base64')===signature&&c.verify(null,Buffer.from(message),key,sig)));
-"""
-
-
-def node(script, data):
-    result = subprocess.run(["node", "-e", script], input=canonical(data), text=True,
-                            capture_output=True, check=True, timeout=10)
-    return json.loads(result.stdout)
 
 
 def h(label):

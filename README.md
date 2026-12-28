@@ -8,6 +8,31 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 [Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
 
+## Try the no-Eval local source candidate
+
+From an independently verified [source archive](RELEASE.md#source-archive-candidate)
+or reviewed checkout, use a non-root POSIX account with Python 3.12+ and Node.
+No GitHub account, npm, real credential, Eval, Docker or provider is needed.
+
+```sh
+python3 -I -B demo/upgrade.py --local-no-eval
+```
+
+It runs a fresh synthetic static A/B/rollback with actual HTTP readback,
+one local ledger and no lingering workers. Use [cold install and original
+request readback](DELIVERY.md#cold-local-install-no-eval-no-github-account).
+This is a source candidate, not a published release or a production installer.
+
+## Try the complete delivery flow
+
+From a reviewed checkout on Linux, use a non-root account with Python 3.12+, Node 24, npm, tar, Git and loopback access.
+
+```sh
+python3 -I -B demo/upgrade.py
+```
+
+Follow [installation, normal upgrades and recovery](DELIVERY.md) to trace nine synthetic requests through the Git inbox, durable claim, independent checks and original notification. The exercise covers executor replacement, a configuration change, disposable SQL, inactive npm qualification and a static Web release with exact rollback. To inspect a result after shutdown, [save and reopen a receipt](DELIVERY.md#read-an-existing-request) without starting another exercise. See [candidate scope](RELEASE.md) and [#20](https://github.com/hpoenixf/fundlix-devops/issues/20).
+
 ## Optional: try the local example
 
 Requires Python 3.12+ and Node.js 22.14+ on a POSIX host. No keys, cloud account, dependencies to install, paid models, or real server are needed for the synthetic demo.

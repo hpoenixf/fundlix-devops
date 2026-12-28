@@ -1,0 +1,63 @@
+"""Installed one-page Web binding. Source review and business probes are external."""
+from hashlib import sha256
+from pathlib import Path
+import tempfile
+
+from host.delivery import binding
+from host.native_archive import project_members
+from host.once import send_local
+from protocol.deploy_protocol import digest, need
+
+DRIVER = Path(__file__).resolve().parents[1] / "artifacts/adapters/static-web/receiver.mjs"
+
+
+class StaticWeb:
+    kind = "application"
+
+    def __init__(self, *, root, runtime, url, acceptance, archive):
+        self.root, self.runtime, self.url = root, runtime, url
+        self.acceptance, self.archive = acceptance, archive
+
+    def call(self, intent, verb, **args):
+        packet = dict(root=str(self.root), operation=verb, args=args)
+        return send_local([str(self.runtime), str(DRIVER)], packet, self.root,
+                          timeout=intent["plan"]["policy"]["timeoutSeconds"])
+
+    def page(self, intent):
+        plan, asset = intent["plan"], intent["artifact"]
+        pins = {"index.html": asset["digest"]["value"]}
+        review = dict(repositoryId=asset["repositoryId"], revision=asset["revision"], files=pins)
+        need(digest(review) == plan["reviewSha256"] and sha256(self.archive).hexdigest() == plan["transportSha256"],
+             "STATIC_SOURCE_MISMATCH")
+        return project_members(self.archive, pins)["index.html"]
+
+    def verify(self, intent):
+        return bool(self.page(intent)) and callable(self.acceptance)
+
+    def install(self, intent, checkpoint):
+        page = self.page(intent)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "index.html"
+            path.write_bytes(page)
+            self.call(intent, "install", artifact=str(path), byteLength=len(page),
+                      digest=intent["artifact"]["digest"]["value"])
+
+    def installed(self, intent):
+        pin = intent["artifact"]["digest"]
+        return self.call(intent, "read", target=pin["value"])["digest"] == pin
+
+    def activate(self, intent, checkpoint, *, reauthorize):
+        previous = checkpoint["previous"]
+        reauthorize()
+        self.call(intent, "select", operation=intent["operation"],
+                  target=intent["artifact"]["digest"]["value"], expectedCurrent=checkpoint["active"]["digest"]["value"],
+                  previous=previous["digest"]["value"] if previous else None)
+
+    def inspect(self, intent, challenge):
+        pin = intent["artifact"]["digest"]
+        observed = self.call(intent, "observe", target=pin["value"], url=self.url)
+        need(observed["schema"] == "static-web-observation@1" and observed["httpStatus"] == 200
+             and observed["htmlDigest"] == pin and observed["current"] == pin["value"], "WEB_NOT_OBSERVED")
+        proof = self.acceptance(intent, binding(intent, challenge))
+        need("health" not in proof["checks"], "DUPLICATE_HEALTH_OBSERVER")
+        return dict(proof, checks={**proof["checks"], "health": "pass"})
