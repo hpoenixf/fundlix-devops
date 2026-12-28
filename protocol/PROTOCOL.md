@@ -33,3 +33,70 @@ python3 -B -m unittest -v test_deploy_protocol.py
 ```
 
 The standard-library fixture uses a disposable SQLite file under the checkout, real competing SQLite connections, and a cold reopen. Verification hooks consult pre-populated fixture evidence only, never network; a real integration should acquire/verify proof via its existing controls outside the write transaction. No private code from a deployment adapter, complete history, real identities, real artifact bytes, account settings, role state or actual infra locations are included. The updated SQLite fixture refuses a database from the first prototype rather than inventing acceptance from installation or activation history; start a new isolated fixture state directory. This is not release- or production-ready.
+
+## A integration candidate: stable target, exact intent, actual activation
+
+The existing Ledger/Delivery state machine is shared, not duplicated. The
+new opt-in **source candidate** uses `deploy-target@2`, `delivery-plan@2` and
+`delivery-policy@2` together; an old unplanned/fixture adapter cannot be selected
+for it. Existing @1 examples are synthetic regression fixtures, not a supported
+live migration path. The isolated ledger reports version 3 and refuses older
+ledger files: a controlled enrollment/one-authority migration is a later cutover
+task, not an implicit schema bootstrap.
+
+- A stable target adds kind, fixed resource refs, allowed operations, enrolled
+  authority key digest and permitted independent provider refs. It contains no
+  version, package, config payload, command, URL or secret. Installed authority
+  and adapter registries resolve these protected references. No per-version
+  target rewrite is required.
+- The exact plan adds version, tree, release-proof digest (which can bind the
+  independently reviewed source/tag relation), effective configuration and
+  migration digests, reviewed rollback digest and expected **previous actual**
+  activation digest. The existing origin-derived request ID and full intent
+  digest are unchanged. New receipt acceptance requires an independent reader
+  of exact signed bytes and enrolled key, not a naked `True` or CLI success;
+  retain original signed bytes in that trusted source. The current recognizer
+  accepts only synthetic-fixture authorization projections. This is not a
+  production signer or trust enrollment.
+- Independently observed `deploy-activation@1` binds target/environment,
+  generation, revision, artifact, version, tree, actual effective configuration,
+  actual migration history and a runtime invocation digest. The installed
+  read-only observer answers a fresh challenge; it must read actual selected
+  and executing state, **not** derive facts from the requested values. The
+  coordinator compares the exact predecessor before claim and again before
+  effect, and actual identity before/after technical observations. Actual
+  generation and receipt are persisted in the original ledger. Configuration
+  changes use explicit `configure`, same-package service restart uses explicit
+  `restart`, exact same-content deploy is read-only. A config/restart does not
+  reinstall the package or overwrite the eligible previous package; return to
+  it requires exact observed prior source/config/history. Unknown effects remain
+  observe-only, without automatic retry or rollback.
+- Evaluation location (none/local/server/external) and policy
+  (off/advisory/required) are declared independently in the approved intent.
+  None never invokes an evidence reader and reports `not_configured`; off with
+  a configured provider reports `not_requested`. Required+none is invalid.
+  Named providers are resolved only from the enrolled registry; advisory may
+  retain pending/unknown/fail/unverified without blocking passing technical
+  checks. Required remains unresolved without real verified acceptance.
+  Optional diagnostics are not silently promoted to technical requirements.
+  Reuse #33's read-only verifier seam; compare exact current candidate,
+  environment, activation, frozen plan and independently approved total,
+  rather than evaluating an arbitrary 1/1 sample against 90%. Even valid
+  signed synthetic evidence is `unverified` for release. No provider or
+  admission call is implemented here; this candidate emits
+  `productionQualification=false` and `releaseEligible=false` on every v2
+  status, including locally settled technical acceptance.
+- Separate authorized claim, independent installed, actual switched and
+  technical/acceptance settled phases remain explicit; protected preflight and
+  signing notification handoff (B), durable resource conflict/reservation,
+  outbox and broader phase recovery (C), cold install/package (D) and real
+  product adapters/issuer (E) remain independent implementation/qualification
+  work.
+
+Run `python3 -B -m unittest -v host.test_activation_contract` from a private
+local test checkout. The fixture signs exact synthetic intent bytes with
+an ephemeral fixed Ed25519 public key and verifies them separately, exercises
+native slots and independent child-process readback of new random package
+identities, source metadata and configurations, and rejects invalid bindings.
+No production data, credentials, cloud/GitHub interaction, model calls, real
+release or platform changes. A settled test receipt is not production evidence.
