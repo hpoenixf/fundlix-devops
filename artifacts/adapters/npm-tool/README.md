@@ -2,6 +2,8 @@
 
 Use this adapter when your release is a **self-contained Node CLI** that already has a small deterministic smoke command with JSON output. Preparation is local. It never starts a daemon, switches a live target or changes a global npm installation. Web applications that need a database, and packages that fetch runtime dependencies, require a different adapter.
 
+The [integrated fixture](../../../demo/adapters.py) invokes this same checker in a request-specific inactive directory. Reopening verifies the original qualification and stored package. A missing receipt holds the claim and leaves the service generation unchanged. [Run the full exercise](../../../DELIVERY.md).
+
 ## Tell your AI three things
 
 1. **What will be installed?** Supply your authorized source repository, exact revision and npm package version. The upstream resolver must verify this association and pin a SHA-256 of the actual .tgz, not its expanded directory. Do not take the approved digest from the untrusted job that hands you a file.
