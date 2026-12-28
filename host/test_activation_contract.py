@@ -81,6 +81,7 @@ class Fixture:
         self.installs = 0
         self.material = {}
         self.authority = {}
+        self.rollback_reviews = {}
         self.settings = dict(DEFAULT_POLICY, schema="delivery-policy@2", optionalChecks=[],
                              evaluation=dict(mode="off", location="none", providerRef=None,
                                              planSha256=None, expectedTotal=None))
@@ -157,6 +158,26 @@ class Fixture:
                 and intent["artifact"]["revision"] == meta["revision"]
                 and digest(["release-proof", meta["revision"]]) == p["releaseProofSha256"])
 
+    def review_rollback(self, intent):
+        checkpoint = self.checkpoint()
+        prior = self.db.rollback_activation(self.target, checkpoint, intent)
+        evidence = dict(fromActivationSha256=digest(checkpoint["activation"]),
+                        toActivationSha256=digest(prior), compatible=True)
+        key = digest(evidence)
+        self.rollback_reviews[key] = canonical(evidence)
+        intent["plan"]["rollbackSha256"] = key
+
+    def verify_rollback(self, intent, checkpoint, prior):
+        key = intent["plan"]["rollbackSha256"]
+        raw = self.rollback_reviews.get(key)
+        if raw is None:
+            return None
+        report = json.loads(raw)
+        if (digest(report) != key or report["fromActivationSha256"] != digest(checkpoint["activation"]) or
+                report["toActivationSha256"] != digest(prior)):
+            return None
+        return dict(report, rollbackSha256=key)
+
     def install(self, intent, checkpoint):
         need(self.verify(intent), "WRONG_PACKAGE")
         self.slots.install(self.material[intent["artifact"]["digest"]["value"]], intent["artifact"]["digest"]["value"])
@@ -205,7 +226,9 @@ class Fixture:
         return json.loads(self.child.stdout.readline())
 
     def inspect(self, intent, challenge):
-        return dict(binding(intent, challenge), matched=self.child.poll() is None, checks={"health": "pass"}, terminal=False)
+        actual = self.read_actual(binding(intent, challenge))["activation"]
+        return dict(binding(intent, challenge), activationSha256=digest(actual),
+                    matched=self.child.poll() is None, checks={"health": "pass"}, terminal=False)
 
     def checkpoint(self):
         return self.db.checkpoint(self.target)
@@ -262,12 +285,52 @@ class ActivationTests(unittest.TestCase):
         op.receiver.ledger = op.db
         restore = op.candidate(15, restarted, old=a)
         restore["operation"] = "rollback"
+        op.review_rollback(restore)
         self.assertEqual(op.settle(restore)["phase"], "accepted")
         self.assertEqual(op.checkpoint()["active"], first["active"])
         self.assertEqual(op.installs, 3)
         self.assertEqual(op.receiver.receive(reference(d), d, op)["disposition"], "readback-only")
         self.assertEqual(engine, digest([(p, hashlib.sha256((ROOT/p).read_bytes()).hexdigest()) for p in
                          ("protocol/deploy_protocol.py", "protocol/activation_contract.py", "host/delivery.py", "host/native_slots.py")]))
+
+    def test_rollback_requires_independently_reviewed_current_and_previous(self):
+        op = self.op
+        a = op.candidate(81, op.checkpoint())
+        op.settle(a)
+        b = op.candidate(82, op.checkpoint())
+        op.settle(b)
+        restore = op.candidate(83, op.checkpoint(), old=a)
+        restore["operation"] = "rollback"
+        restore["plan"]["rollbackSha256"] = "0"*64
+        with self.assertRaisesRegex(Block, "ROLLBACK_EVIDENCE_REQUIRED"):
+            op.launch(restore)
+        self.assertIsNone(op.db.lookup(request_id(restore)))
+        op.review_rollback(restore)
+        op.sign(restore)
+        with patch.object(op, "verify_rollback", return_value=True):
+            with self.assertRaisesRegex(Block, "ROLLBACK_EVIDENCE_REQUIRED"):
+                op.receiver.receive(reference(restore), restore, op)
+        self.assertEqual(op.starts, 3)
+        self.assertEqual(op.settle(restore)["phase"], "accepted")
+        self.assertEqual(op.starts, 4)
+
+    def test_rollback_review_disappears_after_claim_no_switch(self):
+        op = self.op
+        a = op.candidate(84, op.checkpoint())
+        op.settle(a)
+        b = op.candidate(85, op.checkpoint())
+        op.settle(b)
+        before = op.checkpoint()
+        restore = op.candidate(86, before, old=a)
+        restore["operation"] = "rollback"
+        op.review_rollback(restore)
+        report = op.verify_rollback(restore, before, op.db.rollback_activation(op.target, before, restore))
+        with patch.object(op, "verify_rollback", side_effect=[report, None]):
+            self.assertEqual(op.launch(restore)["phase"], "observe-only")
+        self.assertEqual(op.starts, 3)
+        self.assertEqual(op.checkpoint(), before)
+        self.assertEqual(op.receiver.receive(reference(restore), restore, op)["disposition"], "readback-only")
+        self.assertEqual(op.starts, 3)
 
     def test_before_claim_target_generation_source_and_signature(self):
         op = self.op
@@ -309,6 +372,44 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(op.receiver.collect(request_id(wanted), op)["phase"], "observe-only")
             self.assertEqual(op.checkpoint()["generation"], 0)
         op.receiver.activation_reader = actual_reader
+        self.assertEqual(op.receiver.collect(request_id(wanted), op)["phase"], "accepted")
+        self.assertEqual(op.starts, 2)
+
+    def test_advisory_reader_restart_cannot_accept_stale_activation(self):
+        op = self.op
+        settings = copy.deepcopy(op.settings)
+        settings["evaluation"] = dict(mode="advisory", location="external", providerRef="fixture-eval",
+                                      planSha256="a"*64, expectedTotal=30)
+        wanted = op.candidate(71, op.checkpoint(), settings=settings)
+        op.launch(wanted)
+        def restart_during_read(_):
+            op._start(wanted, 1)
+            raise RuntimeError("synthetic unavailable evidence")
+        reader = Mock(side_effect=restart_during_read)
+        op.receiver.evidence_reader = reader
+        self.assertEqual(op.receiver.collect(request_id(wanted), op)["phase"], "observe-only")
+        self.assertFalse(op.checkpoint()["accepted"])
+        self.assertNotEqual(digest(op.checkpoint()["activation"]), digest(op.receiver._actual(wanted)))
+        reader.assert_called_once_with("fixture-eval")
+        self.assertEqual(op.starts, 3)  # no new mutator or provider from the observer
+
+    def test_technical_observation_must_bind_actual_activation(self):
+        op = self.op
+        wanted = op.candidate(72, op.checkpoint())
+        op.launch(wanted)
+        original = op.inspect
+        for bad in (None, "0"*64):
+            def wrong(intent, challenge):
+                proof = original(intent, challenge)
+                if bad is None:
+                    del proof["activationSha256"]
+                else:
+                    proof["activationSha256"] = bad
+                return proof
+            with patch.object(op, "inspect", side_effect=wrong):
+                self.assertEqual(op.receiver.collect(request_id(wanted), op)["phase"], "observe-only")
+                self.assertEqual(op.checkpoint()["generation"], 0)
+                self.assertNotEqual(op.checkpoint()["active"], wanted["artifact"])
         self.assertEqual(op.receiver.collect(request_id(wanted), op)["phase"], "accepted")
         self.assertEqual(op.starts, 2)
 

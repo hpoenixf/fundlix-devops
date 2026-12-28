@@ -48,7 +48,10 @@ def binding(intent, challenge):
 def assess(target, intent, proof, challenge, *, activation=None):
     """Only the registered observer can supply proof. Discard its raw response."""
     expected = binding(intent, challenge)
-    if intent["plan"]["kind"] == "executor" and intent["plan"]["schema"] == "delivery-plan@1":
+    if intent["plan"]["schema"] == "delivery-plan@2":
+        need(matches(SHA, activation), "ACTIVATION_OBSERVATION_UNBOUND")
+        expected["activationSha256"] = activation
+    elif intent["plan"]["kind"] == "executor":
         origin = expected["requestId"] if activation is None else activation
         need(type(proof) is dict and matches(SHA, origin) and proof.get("activationId") == origin,
              "RUNNING_ORIGIN_UNPROVEN")
@@ -126,6 +129,17 @@ class Delivery:
         need(canonical(actual) == canonical(checkpoint["activation"]), "PREDECESSOR_ACTIVATION_CHANGED")
         return actual
 
+    def _rollback_proof(self, intent, adapter, checkpoint):
+        prior = self.ledger.rollback_activation(self.target, checkpoint, intent)
+        expected = dict(rollbackSha256=intent["plan"]["rollbackSha256"],
+                        fromActivationSha256=digest(checkpoint["activation"]),
+                        toActivationSha256=digest(prior), compatible=True)
+        reader = getattr(adapter, "verify_rollback", None)
+        need(callable(reader), "ROLLBACK_EVIDENCE_REQUIRED")
+        report = reader(intent, checkpoint, prior)
+        need(shape(report, set(expected)) and report["compatible"] is True and report == expected,
+             "ROLLBACK_EVIDENCE_REQUIRED")
+
     def _save(self, intent, evidence):
         self.ledger.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
                                (request_id(intent), canonical(evidence)))
@@ -162,6 +176,8 @@ class Delivery:
                 checkpoint = self.ledger.checkpoint(self.target)
                 contract.effect(self.target, intent, checkpoint["activation"])
                 self._predecessor(intent, checkpoint)
+                if intent["operation"] == "rollback":
+                    self._rollback_proof(intent, adapter, checkpoint)
             # The operation is allowed only on the registered capability.
             methods = ("apply",) if intent["operation"] == "apply" else ("install", "installed", "activate")
             if new and intent["operation"] in ("configure", "restart"):
@@ -204,6 +220,8 @@ class Delivery:
                 step = "switch"
                 self._authorized(intent)
                 if new:
+                    if intent["operation"] == "rollback":
+                        self._rollback_proof(intent, adapter, checkpoint)
                     self._predecessor(intent, checkpoint)
                 elif adapter.kind == "executor":
                     checkpoint["activationId"] = self._activation(intent)
@@ -313,11 +331,11 @@ class Delivery:
         entry = self.ledger.db.execute("SELECT confirmed FROM notifications WHERE request=?", (rid,)).fetchone()
         return ("confirmed" if entry["confirmed"] else "unknown") if entry else "unrecorded"
 
-    def _inspect(self, intent, adapter, *, current):
+    def _inspect(self, intent, adapter, *, current, actual=None):
         challenge = secrets.token_hex(32)
         proof = adapter.inspect(intent, challenge)
         new = contract.bound(self.target, intent)
-        prior = self._activation(intent) if current and adapter.kind == "executor" and not new else None
+        prior = digest(actual) if new else (self._activation(intent) if current and adapter.kind == "executor" else None)
         checks = assess(self.target, intent, proof, challenge, activation=prior)
         evidence = dict(observedAt=int(self.clock()), receiptSha256=digest(proof),
                         checks=checks, matched=proof["matched"], terminal=proof["terminal"])
@@ -384,7 +402,7 @@ class Delivery:
             if unchanged or row["switched"]:
                 need(canonical(actual) == canonical(checkpoint["activation"]), "ACTIVATION_IDENTITY_CHANGED")
         for _ in range(intent["plan"]["policy"]["observationAttempts"]):
-            proof = self._inspect(intent, adapter, current=unchanged)
+            proof = self._inspect(intent, adapter, current=unchanged, actual=actual if new else None)
             checks = proof["checks"]
             states = set(checks.values())
             if proof["terminal"] or not proof["matched"] or states - {"pass", "pending"} or "pending" not in states:
@@ -399,6 +417,9 @@ class Delivery:
             self._record(intent, "switched", "active-observed", actual=actual if new else None)
         if new:
             evaluation = contract.evaluate(intent, actual, now=int(self.clock()), source=self.evidence_reader)
+            # Evidence readers can block or observe a restart independently.
+            # Do not settle against a runtime that changed while they were running.
+            need(canonical(self._actual(intent)) == canonical(actual), "ACTIVATION_IDENTITY_CHANGED")
             self._save(intent, {**proof, "activation": actual, "evaluation": evaluation})
         if set(checks) != required_checks(self.target, intent) or "unknown" in checks.values():
             return self._unknown(intent)

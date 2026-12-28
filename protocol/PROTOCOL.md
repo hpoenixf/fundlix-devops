@@ -64,12 +64,19 @@ task, not an implicit schema bootstrap.
   read-only observer answers a fresh challenge; it must read actual selected
   and executing state, **not** derive facts from the requested values. The
   coordinator compares the exact predecessor before claim and again before
-  effect, and actual identity before/after technical observations. Actual
+  effect, and actual identity before/after technical observations. A v2 technical
+  observation independently binds the actual activation digest to its challenge.
+  Re-read the activation again after optional evidence collection, before
+  settlement; a process restart during a slow evidence read remains unresolved. Actual
   generation and receipt are persisted in the original ledger. Configuration
   changes use explicit `configure`, same-package service restart uses explicit
   `restart`, exact same-content deploy is read-only. A config/restart does not
   reinstall the package or overwrite the eligible previous package; return to
-  it requires exact observed prior source/config/history. Unknown effects remain
+  it requires exact observed prior source/config/history. The registered
+  v2 rollback verifier reads independently reviewed compatibility evidence
+  for the exact current and prior activation, verifies its digest, and returns
+  a typed projection; a signed intent with an arbitrary proof digest or a
+  naked boolean is insufficient. Unknown effects remain
   observe-only, without automatic retry or rollback.
 - Evaluation location (none/local/server/external) and policy
   (off/advisory/required) are declared independently in the approved intent.
