@@ -40,7 +40,7 @@ The existing Ledger/Delivery state machine is shared, not duplicated. The
 new opt-in **source candidate** uses `deploy-target@2`, `delivery-plan@2` and
 `delivery-policy@2` together; an old unplanned/fixture adapter cannot be selected
 for it. Existing @1 examples are synthetic regression fixtures, not a supported
-live migration path. The isolated ledger reports version 3 and refuses older
+live migration path. The isolated ledger reports version 4 and refuses older
 ledger files: a controlled enrollment/one-authority migration is a later cutover
 task, not an implicit schema bootstrap.
 
@@ -107,3 +107,70 @@ native slots and independent child-process readback of new random package
 identities, source metadata and configurations, and rejects invalid bindings.
 No production data, credentials, cloud/GitHub interaction, model calls, real
 release or platform changes. A settled test receipt is not production evidence.
+
+## C integration slice: one claim, worst-case reserve, original phase outbox
+
+The same SQLite Ledger transaction owns the first claim, effect identity,
+registered resource locks, budget reservation, and claimed-phase outbox
+record. A different issue, expiry, authorization envelope, or cap does not
+create a different physical effect: the effect key includes target, expected
+generation and previous activation, operation and actual package / effective
+configuration / migration identity. A rejected or unknown first claim has no
+implicit redispatch path. A duplicate authorized original returns readback-only
+without acquiring another capacity or billing projection. Same-content checks
+do not reserve effects or money.
+
+The v2 stable target adds a protected `capacityRef` and nullable
+`costScopeRef`. Resource refs identify actual mutually exclusive resources
+within this authoritative ledger, including across logical app/executor
+targets. Keep an unresolved claim and all its resource locks until independent
+terminal settlement; do not use different target IDs to evade them. The
+existing installed host lock is still required. Neither table nor optional
+provider creates a second receiver or cross-host scheduler.
+
+The installed, read-only admission reader supplies a `delivery-admission@1`
+projection bound to exact target, request, intent digest, expected generation,
+and effect key. Independently verified capacity must be current and include
+CPU, IO, memory, disk, inodes, running jobs and queue depth, including explicit
+peak demand and headroom policy. Missing/stale/unknown evidence stops before
+first claim. Recheck the bounded original evidence's lifetime before effects.
+The current synthetic namespace is **not** real host capacity authority.
+
+A known-zero charge requires explicit independently authenticated cost
+evidence, not a missing price. A paid host effect needs a worst-case amount
+within the signed intent cap and dynamic enrolled financial policy. No price,
+budget, period, exchange unit or capacity floor is defaulted. Reconcile the
+authenticated provider gross account-period and whole-release bucket totals;
+check exact current scope, release and nonoverlapping period; reject stale,
+unreconciled and unbounded exposure. Reserve against the tightest account,
+provider headroom, release and environment bucket cap, subtracting pending
+reservations from this scope across **all** periods. Keep an unresolved or
+even successfully executed request's reservation until an independent final
+actual settlement, using one unique provider billing ID, currency and actual
+billing period. Replays are read-only; no estimate substitutes for a bill.
+A subsequent authenticated billing snapshot must include the matching local
+actual bill IDs and amounts, rather than add them twice. An unknown result,
+clock rollover or missing bill does not release budget. If separate environment
+ledgers share one external account, non-overlapping protected suballocations
+or a common authoritative reservation point are mandatory before integration.
+
+Each committed claim/phase appends its stable redacted evidence reference to
+the same transactional outbox. `outbox` is read-only; `reserve_outbox` marks
+an original event before a possible send, and any lost response permits only
+readback. `confirm_outbox` accepts an authenticated exact acknowledgement
+of that same event, not a regenerated comment or an exit code. The original
+v1 notification fixture is not a second v2 notification path. These are
+local phase references, not automatically delivered or signed production
+receipts. Real protected two-stage continuation, authenticated provider and
+host readers, actual source/lease/DB settlement, external notification adapter,
+and controlled old-ledger enrollment are still unqualified. This slice
+does not run SQL migration, schedule another attempt, perform provider/model
+calls or trigger CI. The original no-Eval path consumes no model allowance.
+
+Run the public offline suite and
+`python3 -B -m unittest -v host.test_claim_admission`. The latter uses
+ephemeral synthetic signatures, actual competing SQLite connections, durable
+reopens, a forced pre-commit transaction failure, exact readback of lost
+acknowledgements, retained unknown cross-period reservations, and explicit
+final billing fixtures. No commercial rate, actual bill, service address,
+credential, or private deployment metadata is included.

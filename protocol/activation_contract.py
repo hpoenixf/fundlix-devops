@@ -9,7 +9,7 @@ if __package__:
 else:
     from deploy_protocol import KEY, REV, SHA, artifact, canonical, digest, matches, need, shape, manifest
 
-TARGET_FIELDS = {"kind", "resourceRefs", "providerRefs", "authorityKeySha256", "operations"}
+TARGET_FIELDS = {"kind", "resourceRefs", "providerRefs", "authorityKeySha256", "operations", "capacityRef", "costScopeRef"}
 PLAN_FIELDS = {"version", "tree", "releaseProofSha256", "configSha256",
                "migrationSha256", "rollbackSha256", "expectedActivationSha256"}
 ACTIVATION_FIELDS = {"schema", "target", "manifestDigest", "environment", "kind", "generation",
@@ -21,6 +21,8 @@ AUTHORITY_FIELDS = {"schema", "authorityRef", "intentSha256", "statementSha256",
 
 def target_v2(target):
     need(target["kind"] in ("application", "executor") and matches(SHA, target["authorityKeySha256"])
+         and matches(KEY, target["capacityRef"])
+         and (target["costScopeRef"] is None or matches(KEY,target["costScopeRef"]))
          and type(target["resourceRefs"]) is list and 0 < len(target["resourceRefs"]) <= 16
          and all(matches(KEY, x) for x in target["resourceRefs"])
          and len(set(target["resourceRefs"])) == len(target["resourceRefs"])

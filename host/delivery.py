@@ -9,7 +9,7 @@ import sqlite3
 import time
 from typing import Protocol
 
-from protocol import activation_contract as contract
+from protocol import activation_contract as contract, claim_admission
 from protocol.deploy_protocol import (SHA, artifact, canonical, digest, manifest, matches, need, policy,
                                       required_checks, shape, validate_request)
 
@@ -89,10 +89,11 @@ def usage(settings, elapsed_ms, *, billed_micros=None):
 class Delivery:
     """Use one Ledger and the existing receiver lock, including during readback."""
 
-    def __init__(self, ledger, target, authorize, *, clock=time.time, activation_reader=None, evidence_reader=None):
+    def __init__(self, ledger, target, authorize, *, clock=time.time, activation_reader=None, evidence_reader=None, admission_reader=None):
         self.ledger, self.target, self.authorize, self.clock = ledger, target, authorize, clock
         # Installed readers are independent of the mutator and never selected by intent.
         self.activation_reader, self.evidence_reader = activation_reader, evidence_reader
+        self.admission_reader = admission_reader
 
     def _record(self, intent, phase, outcome, checks=None, *, actual=None, evaluation=None):
         rid = request_id(intent)
@@ -113,6 +114,14 @@ class Delivery:
             checked = contract.authority(self.target, intent, result)
             old = self.ledger.authorization(request_id(intent))
             need(old is None or canonical(old) == checked, "AUTHORIZATION_CHANGED")
+            if old is not None:
+                admitted=self.ledger.admission(self.target,request_id(intent))
+                if admitted is not None:
+                    now=int(self.clock())
+                    need(claim_admission.capacity_ok(admitted["capacity"],now=now,target=self.target,intent=intent),
+                         "CAPACITY_UNCONFIRMED")
+                    if admitted["cost"]["kind"] == "paid":
+                        claim_admission.validate_paid(self.target,intent,admitted["cost"],now)
         else:
             need(result is True, "AUTHORIZATION_CHANGED")
 
@@ -191,7 +200,8 @@ class Delivery:
             if new:
                 predecessor = self._predecessor(intent, self.ledger.checkpoint(self.target))
         claim = self.ledger.claim(self.target, intent, now=int(self.clock()), authority_check=self.authorize,
-                                  predecessor_observation=predecessor)
+                                  predecessor_observation=predecessor, admission_reader=self.admission_reader,
+                                  admission_clock=lambda:int(self.clock()))
         if claim["disposition"] != "first-claim":
             return claim
         step = {"configuration": "configure", "migration": "migration", "qualification": "qualification"}.get(adapter.kind, "install")
@@ -308,6 +318,8 @@ class Delivery:
         if contract.bound(self.target, intent):
             result.update(authorization=self.ledger.authorization(rid),
                           recordedActivationSha256=digest(selected["activation"]),
+                          costReservation=self.ledger.reservation(self.target,rid),
+                          phaseOutbox=self.ledger.outbox(self.target,rid),
                           providerExecution="unverified", releaseEligible=False, productionQualification=False)
         return result
 
@@ -439,6 +451,7 @@ def notify(receiver, rid, *, issue, notifier_id, api):
 
     row = receiver.ledger.original(receiver.target, rid)
     origin = row["intent"]["origin"]
+    need(not contract.bound(receiver.target,row["intent"]), "VERSIONED_OUTBOX_REQUIRED")
     need("plan" in row["intent"] and type(notifier_id) is int and notifier_id > 0
          and type(issue.get("number")) is int and issue["number"] > 0
          and row["phase"] in ("accepted", "blocked") and origin["repositoryId"] == issue["repositoryId"]

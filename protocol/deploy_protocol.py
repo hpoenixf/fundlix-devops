@@ -66,6 +66,14 @@ def contract():
     return activation_contract
 
 
+def admission_contract():
+    if __package__:
+        from . import claim_admission
+    else:
+        import claim_admission
+    return claim_admission
+
+
 def bound_contract(target, intent):
     # Unplanned RC2 helpers load this file in isolation; they never accept the new schema.
     if target["schema"] == "deploy-target@2" or intent.get("plan", {}).get("schema") == "delivery-plan@2":
@@ -161,13 +169,13 @@ class Ledger:
             if read_only:
                 self.db.execute("PRAGMA query_only=ON")
                 self.db.execute("BEGIN")  # One coherent snapshot, no bootstrap or schema changes.
-                need(self.db.execute("PRAGMA user_version").fetchone()[0] == 3, "VERSIONED_LEDGER_REQUIRED")
+                need(self.db.execute("PRAGMA user_version").fetchone()[0] == 4, "VERSIONED_LEDGER_REQUIRED")
                 return
             with self.write():
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
                 existing = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
                 # Do not assign acceptance to an older fixture that never recorded it.
-                need(version in (0, 3) and not (version == 0 and existing), 'FRESH_OR_VERSIONED_FIXTURE_LEDGER_REQUIRED')
+                need(version in (0, 4) and not (version == 0 and existing), 'FRESH_OR_VERSIONED_FIXTURE_LEDGER_REQUIRED')
                 self.db.execute("""CREATE TABLE IF NOT EXISTS targets (id TEXT PRIMARY KEY, manifest TEXT NOT NULL,
                     generation INTEGER NOT NULL, active TEXT NOT NULL, active_accepted INTEGER NOT NULL,
                     previous TEXT, previous_eligible INTEGER NOT NULL)""")
@@ -193,7 +201,7 @@ class Ledger:
                     PRIMARY KEY(target,generation))""")
                 self.db.execute("""CREATE TABLE IF NOT EXISTS intake_authorizations (
                     request TEXT PRIMARY KEY, verification TEXT NOT NULL)""")
-                self.db.execute('PRAGMA user_version=3')
+                self.db.execute('PRAGMA user_version=4')
         except BaseException:
             self.db.close()
             raise
@@ -225,6 +233,7 @@ class Ledger:
                      and baseline["manifestDigest"] == target_hash and baseline["target"] == target["target"]
                      and baseline["artifact"] == active, "BASELINE_BINDING_MISMATCH")
                 if bound_contract(target, baseline):
+                    admission_contract().init_schema(self.db)
                     need(baseline["plan"]["expectedActivationSha256"] is None
                          and baseline["plan"]["policy"]["evaluation"]["mode"] != "required", "BASELINE_BINDING_MISMATCH")
                     checked = contract().authority(target, baseline, baseline_authorization)
@@ -317,7 +326,7 @@ class Ledger:
             checkpoint["activation"] = self.current_activation(target, row["generation"])
         return checkpoint
 
-    def claim(self, target, request, *, now, authority_check, predecessor_observation=None):
+    def claim(self, target, request, *, now, authority_check, predecessor_observation=None, admission_reader=None, admission_clock=None):
         target_hash = manifest(target)
         validate_request(request, planned=True)
         need(request["target"] == target["target"] and request["manifestDigest"] == target_hash, "TARGET_BINDING_CHANGED")
@@ -331,6 +340,22 @@ class Ledger:
             verification = contract().authority(target, request, report)
         else:
             need(report is True, "TRUSTED_APPROVAL_REQUIRED")
+        # Acquire trusted read-only material before the SQLite transaction.
+        # A replay never obtains another budget or host qualification.
+        admission = None
+        if new and self.lookup(request_id) is None:
+            prior = self.checkpoint(target)
+            need(type(predecessor_observation) is dict and canonical(predecessor_observation)==canonical(prior["activation"]),
+                 "PREDECESSOR_ACTIVATION_CHANGED")
+            effect = contract().effect(target, request, prior["activation"])
+            if effect:
+                need(callable(admission_reader), "CURRENT_ADMISSION_REQUIRED")
+                projected = admission_reader(json.loads(canonical(target)), json.loads(serialized),
+                            admission_contract().admission_binding(target,request,request_id))
+                admission = json.loads(canonical(projected))
+        if new and admission_clock is not None:
+            need(callable(admission_clock), "ADMISSION_CLOCK_REQUIRED")
+            now=admission_clock()
         with self.write():
             existing = self.db.execute("SELECT intent FROM requests WHERE id=?", (request_id,)).fetchone()
             if existing:
@@ -347,7 +372,7 @@ class Ledger:
                 current = self.current_activation(target, live["generation"])
                 need(type(predecessor_observation) is dict and canonical(predecessor_observation) == canonical(current),
                      "PREDECESSOR_ACTIVATION_CHANGED")
-                contract().effect(target, request, current)
+                changed_effect = contract().effect(target, request, current)
             if request["operation"] != "apply":
                 active_binding = self.release_binding(target, request["generation"])
                 kind = request.get("plan", {}).get("kind", "application")
@@ -364,9 +389,14 @@ class Ledger:
                      "PREVIOUS_RELEASE_UNVERIFIED")
             else:
                 need(live["active_accepted"], "ACTIVE_ACCEPTANCE_UNPROVEN")
+            if new and changed_effect:
+                admission_contract().first_claim(self.db,target,request,request_id,admission,now)
             self.db.execute("INSERT INTO requests VALUES (?,?,?,'claimed',0,0,NULL)", (request_id, serialized, target["target"]))
             if new:
                 self.db.execute("INSERT INTO intake_authorizations VALUES (?,?)", (request_id, verification))
+                admission_contract().phase_event(self.db,target,request_id,"claimed",
+                    {"intentSha256":digest(request),"authorizationSha256":digest(json.loads(verification)),
+                     "admissionSha256":digest(admission) if admission is not None else None})
         # A caller may dispatch only from this first claim. A lost response to claim is observe-only, not an instruction to retry.
         return {**self.lookup(request_id), "disposition": "first-claim"}
 
@@ -465,4 +495,72 @@ class Ledger:
             self.db.execute("INSERT INTO receipts VALUES (?,?)", (receipt["receiptId"], evidence))
             self.db.execute("UPDATE requests SET phase=?,outcome=?,installed=?,switched=? WHERE id=?",
                             (phase, receipt["outcome"], installed, switched, original["id"]))
+            if new:
+                admission_contract().phase_event(self.db,target,original["id"],phase,receipt)
+                if phase in ("accepted","blocked"):
+                    admission_contract().settle_resources(self.db,original["id"])
         return self.lookup(original["id"])
+
+
+    def admission(self, target, rid):
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2", "VERSIONED_ADMISSION_REQUIRED")
+        row = self.db.execute("SELECT admission FROM effect_claims WHERE request=?", (rid,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def reservation(self, target, rid):
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2", "VERSIONED_ADMISSION_REQUIRED")
+        return admission_contract().cost_view(self.db,rid)
+
+    def outbox(self, target, rid):
+        """Protected read-only original phase references; no dispatch."""
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2", "VERSIONED_ADMISSION_REQUIRED")
+        return [dict(eventId=r["event_id"],event=json.loads(r["payload"]),
+                     delivery="confirmed" if r["acknowledgment"] else "unknown" if r["attempted"] else "pending")
+                for r in self.db.execute("SELECT * FROM phase_outbox WHERE request=? ORDER BY rowid", (rid,))]
+
+    def reserve_outbox(self,target,rid,event_id):
+        """First durable send reservation; after lost reply, readback only.
+
+        The authorized notification adapter is a different later integration.
+        """
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2" and matches(SHA,event_id), "OUTBOX_EVENT_INVALID")
+        with self.write():
+            r=self.db.execute("SELECT * FROM phase_outbox WHERE event_id=? AND request=?", (event_id,rid)).fetchone()
+            need(r is not None, "ORIGINAL_OUTBOX_REQUIRED")
+            if r["attempted"]:
+                return "readback-only"
+            self.db.execute("UPDATE phase_outbox SET attempted=1 WHERE event_id=?", (event_id,))
+            return "first-reservation"
+
+    def confirm_outbox(self,target,rid,event_id,receipt,*,receipt_check):
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2" and matches(SHA,event_id)
+             and shape(receipt,{"schema","eventId","eventSha256","evidenceSha256","namespace"})
+             and receipt["schema"]=="delivery-outbox-ack@1" and receipt["namespace"]=="synthetic-fixture"
+             and receipt["eventId"]==event_id and matches(SHA,receipt["evidenceSha256"]), "OUTBOX_ACK_UNPROVEN")
+        raw=canonical(receipt)
+        snapshot=json.loads(raw)
+        need(receipt_check(target,rid,json.loads(raw)) is True, "OUTBOX_ACK_UNPROVEN")
+        with self.write():
+            r=self.db.execute("SELECT * FROM phase_outbox WHERE event_id=? AND request=?", (event_id,rid)).fetchone()
+            need(r and r["attempted"] and snapshot["eventSha256"]==digest(json.loads(r["payload"])), "OUTBOX_ACK_UNPROVEN")
+            if r["acknowledgment"] is not None:
+                need(r["acknowledgment"]==raw,"OUTBOX_ACK_CHANGED")
+            else:
+                self.db.execute("UPDATE phase_outbox SET acknowledgment=? WHERE event_id=?", (raw,event_id))
+        return "confirmed"
+
+    def settle_reservation(self,target,rid,receipt,*,receipt_check):
+        """Only independently reconciled final actual bills, never estimates."""
+        self.original(target,rid)
+        need(target["schema"] == "deploy-target@2" and type(receipt) is dict, "BILLING_SETTLEMENT_UNPROVEN")
+        snapshot=json.loads(canonical(receipt))
+        need(receipt_check(target,rid,json.loads(canonical(snapshot))) is True,"BILLING_SETTLEMENT_UNPROVEN")
+        with self.write():
+            row=self.original(target,rid)
+            need(row["phase"] in ("accepted","blocked"),"UNRESOLVED_EFFECT_RESERVATION")
+            return admission_contract().settle_cost(self.db,rid,snapshot)

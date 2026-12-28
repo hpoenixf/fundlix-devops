@@ -52,6 +52,19 @@ for line in sys.stdin:
 """
 
 
+def synthetic_admission(target,intent,question,*,now=150,cost=None):
+    return dict(question,schema="delivery-admission@1",namespace="synthetic-fixture",
+                capacity=dict(profileRef=target["capacityRef"],evidenceSha256=digest("fixture capacity"),
+                    sample=dict(at=now,target=target["target"],generation=intent["generation"],
+                        activationSha256=intent["plan"]["expectedActivationSha256"],trusted=True,
+                        cpuBusyPermille=100,ioBusyPermille=100,availableMemory=1000,availableDisk=1000,
+                        availableInodes=1000,activeJobs=0,queueDepth=0),
+                    limits=dict(maxAge=20,maxCpuBusyPermille=500,maxIOBusyPermille=500,memoryFloor=100,
+                        diskFloor=100,inodeFloor=100,maxJobs=1,maxQueueDepth=0),
+                    demand=dict(peakMemory=100,peakDisk=100,peakInodes=100)),
+                cost=cost if cost is not None else dict(kind="no-cost",proofSha256=digest("known-zero fixture"),worstMicros=0))
+
+
 class Fixture:
     """Installed synthetic adapter plus separate running-process reader.
 
@@ -68,6 +81,7 @@ class Fixture:
         self.target = dict(schema="deploy-target@2", target="site-" + secrets.token_hex(8),
                            environment="sandbox", repositoryId="repo:" + secrets.token_hex(6),
                            authorityRef="operator-test", authorityKeySha256=self.key_pin, adapterRef="static-fixture", kind=self.kind,
+                           capacityRef="fixture-capacity", costScopeRef=None,
                            resourceRefs=["resource-" + secrets.token_hex(8)], providerRefs=["fixture-eval"],
                            operations=["deploy", "rollback", "configure", "restart"],
                            acceptanceChecks=["health"], rollback=True)
@@ -87,7 +101,7 @@ class Fixture:
                                              planSha256=None, expectedTotal=None))
         self.db = Ledger(root / "ledger.sqlite3")
         self.receiver = Delivery(self.db, self.target, self.authorize, clock=lambda: 150,
-                                 activation_reader=self.read_actual)
+                                 activation_reader=self.read_actual, admission_reader=self.admission)
         baseline = self.candidate(0, None)
         self.install(baseline, None)
         self.slots._select(baseline["artifact"]["digest"]["value"])
@@ -96,6 +110,9 @@ class Fixture:
         actual = self.read_actual(binding(baseline, secrets.token_hex(32)))["activation"]
         self.db.enroll_fixture(self.target, baseline["artifact"], verified_baseline=True, baseline=baseline,
                                activation=actual, baseline_authorization=self.authorize(self.target, baseline, request_id(baseline)))
+
+    def admission(self,target,intent,question):
+        return synthetic_admission(target,intent,question)
 
     def candidate(self, event, checkpoint, *, old=None, configure=False, restart=False, settings=None):
         if old is None:
