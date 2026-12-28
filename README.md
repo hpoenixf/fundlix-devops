@@ -8,6 +8,21 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 [Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
 
+## Try the no-Eval local source candidate
+
+From an independently verified [source archive](RELEASE.md#source-archive-candidate)
+or reviewed checkout, use a non-root POSIX account with Python 3.12+ and Node.
+No GitHub account, npm, real credential, Eval, Docker or provider is needed.
+
+```sh
+python3 -I -B demo/upgrade.py --local-no-eval
+```
+
+It runs a fresh synthetic static A/B/rollback with actual HTTP readback,
+one local ledger and no lingering workers. Use [cold install and original
+request readback](DELIVERY.md#cold-local-install-no-eval-no-github-account).
+This is a source candidate, not a published release or a production installer.
+
 ## Try the complete delivery flow
 
 From a reviewed checkout on Linux, use a non-root account with Python 3.12+, Node 24, npm, tar, Git and loopback access.

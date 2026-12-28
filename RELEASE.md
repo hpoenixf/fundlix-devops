@@ -2,7 +2,61 @@
 
 Review candidate for [#20](https://github.com/hpoenixf/fundlix-devops/issues/20), extending [#1](https://github.com/hpoenixf/fundlix-devops/issues/1). This source candidate has no published package or tag. All new end-to-end evidence is synthetic.
 
-## Compatibility
+## Source archive candidate
+
+The current A/C/D integration is an unpublished **source** candidate built
+on reviewed RC2 changes. It uses the v2 target/plan contract and version-4
+ledger, and refuses earlier ledger files. The RC2 configuration below
+describes the historical candidate, not an implicit live migration.
+Do not use an unreviewed PR ref or mutable latest branch as an install pin.
+
+A standard Git source archive is the distribution; no new package protocol,
+installer, bundled runtime or dependency download is needed. The existing
+public Verify workflow remains offline. In the trusted release checkout,
+substitute the independently reviewed full source commit:
+
+```sh
+reviewed='<full-reviewed-commit-sha>'
+test "$(git rev-parse "$reviewed^{commit}")" = "$reviewed"
+git rev-parse "$reviewed^{tree}"
+git archive --format=tar.gz --prefix=fundlix-devops/ "$reviewed" > "fundlix-devops-$reviewed.tar.gz"
+sha256sum "fundlix-devops-$reviewed.tar.gz" # On macOS: shasum -a 256
+```
+
+Record the exact revision, tree, archive size and SHA-256 in the independently
+trusted protected release record. A future official release may give this
+same reviewed artifact a version tag. No new official tag or anonymous
+Internet download of A/C/D is claimed by the current local source candidate.
+Only attach the audited tracked tree, not a working directory containing
+credentials, state, caches or logs.
+
+An anonymous consumer downloads the exact reviewed artifact without credentials
+using its approved HTTPS URL, obtains the **expected SHA-256 through a trusted
+release record** (not arbitrary self-described download metadata), and
+checks it before extracting into a new private directory:
+
+```sh
+work=$(mktemp -d)
+curl --fail --location --proto '=https' "$APPROVED_RELEASE_URL" -o "$work/devops.tar.gz"
+printf '%s  %s\n' "$EXPECTED_SHA256" "$work/devops.tar.gz" | sha256sum -c -
+tar -xzf "$work/devops.tar.gz" -C "$work"
+cd "$work/fundlix-devops"
+python3 -I -B demo/upgrade.py --local-no-eval
+```
+
+On macOS, use the corresponding `shasum -a 256 -c` checksum invocation.
+Do not extract an unverified archive. The ordinary local scenario needs
+Python 3.12+ and an installed Node runtime with standard crypto, with no Git,
+npm, provider or supplied credential at execution time. See
+[the cold local CLI and readback](DELIVERY.md#cold-local-install-no-eval-no-github-account).
+A local loopback anonymous source download and cold extraction exercise does
+not establish official Internet publication, live issuer trust or production
+transfer permission. The separate protected release, external-host
+enrollment, and independent live qualification remain mandatory.
+
+## Historical RC2 compatibility
+
+These are the original RC2 notes. They do not describe adoption of the new ledger.
 
 - Keep the original `deploy-target@1`, exact origins, legacy unplanned requests and existing version-2 ledger. Opening it for writes adds observation history, release bindings, notification reservations and measured stage totals. Read-only queries never create tables. The existing unique target claim and accepted checkpoint remain authoritative. Preserve private state and use a consistent reader/writer version while planned operations are open.
 - RC2 requires the original activation ID and verified source pins for planned executor generations. RC1 cannot establish that missing history retroactively. Start a fresh isolated fixture or reconcile prior state under operator authority before adopting this contract. Never reset a live claim. Planned release adapters must implement the new `reauthorize` keyword.

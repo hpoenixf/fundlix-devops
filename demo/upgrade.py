@@ -106,7 +106,7 @@ def snapshot(operator, folder):
     database = state / "ledger.sqlite3"
     database.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(database)) as copy:
-        operator.ledger.db.backup(copy)
+        operator.receiver.ledger.db.backup(copy)
 
 
 def exercise(root, settings, *, save_state=None):
@@ -162,6 +162,70 @@ def exercise(root, settings, *, save_state=None):
                 policySha256=policy(settings), receipts=results), view
 
 
+def exercise_no_eval(root, *, save_state=None):
+    """Cold local A -> B -> A fixture. The existing v2 engine is unchanged."""
+    import copy
+    from demo.local_delivery import Fixture
+
+    need("protocol.acceptance_evidence" not in sys.modules, "EVAL_MODULE_LOADED")
+    if save_state is not None:
+        save_state.mkdir(mode=0o700)
+    # TemporaryDirectory always supplied an empty private root; no saved
+    # ledger, approval, application, credentials, or Git registration input.
+    need(not list(root.iterdir()), "FRESH_LOCAL_ROOT_REQUIRED")
+    calls = 0
+    def forbidden(_):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("no provider in local fixture")
+    with closing(Fixture(root)) as op:
+        op.receiver.evidence_reader = forbidden
+        baseline = op.baseline
+        first = op.checkpoint()
+        before_http = op.http_readback(baseline)
+        need(before_http["matched"], "BASELINE_HTTP_UNCONFIRMED")
+        forward = op.candidate(1, first)
+        need(op.settle(forward)["phase"] == "accepted", "FORWARD_UNCONFIRMED")
+        forward_id = request_id(forward)
+        active = op.checkpoint()
+        forward_http = op.http_readback(forward)
+        need(forward_http["matched"] and active["active"] != first["active"], "FORWARD_HTTP_UNCONFIRMED")
+        forward_status = op.receiver.status(forward_id)
+        need(forward_status["latestObservation"]["evaluation"]["state"] == "not_configured", "EVAL_POLICY_CHANGED")
+        off = copy.deepcopy(op.settings)
+        off["evaluation"] = dict(mode="off", location="external", providerRef="fixture-eval",
+                                  planSha256=digest("never requested fixture"), expectedTotal=3)
+        back = op.candidate(2, active, old=baseline, settings=off)
+        back["operation"] = "rollback"
+        op.review_rollback(back)
+        need(op.settle(back)["phase"] == "accepted", "RETURN_UNCONFIRMED")
+        back_id = request_id(back)
+        after = op.checkpoint()
+        after_http = op.http_readback(back)
+        historical = op.receiver.status(forward_id)
+        restored = op.receiver.status(back_id)
+        need(after["active"] == first["active"] and after_http == before_http
+             and op.starts == 3 and op.installs == 2 and after["generation"] == 2
+             and historical["phase"] == "accepted" and historical["selectionState"] == "superseded"
+             and restored["latestObservation"]["evaluation"]["state"] == "not_requested"
+             and all(r["releaseEligible"] is False and r["costReservation"] is None
+                     for r in (historical,restored)), "EXACT_RETURN_UNPROVEN")
+        snapshot(op, save_state)
+        result = dict(schema="delivery-local-exercise@1", synthetic=True,
+                      productionQualification=False, releaseEligible=False,
+                      targetId=op.target["target"], enrollmentGeneration=first["generation"],
+                      products=[dict(version=i["plan"]["version"],artifactSha256=i["artifact"]["digest"]["value"])
+                                for i in (baseline,forward)],
+                      forwardRequestId=forward_id, rollbackRequestId=back_id,
+                      forwardSelection=historical["selectionState"], rollbackSelection=restored["selectionState"],
+                      observedHttp=[before_http,forward_http,after_http],
+                      evaluationStates=["not_configured","not_requested"],
+                      starts=op.starts, installedSlots=op.installs, selectedGeneration=after["generation"])
+    need(op.child is None and calls == 0 and "protocol.acceptance_evidence" not in sys.modules,
+         "FIXTURE_SHUTDOWN_OR_EVAL_UNCONFIRMED")
+    return dict(result, liveProcessesAtExit=0, evaluationReaderCalls=calls, evaluationModuleLoaded=False)
+
+
 def reference_view():
     methods = [reference, Delivery.receive, Delivery.collect, Delivery.confirm_no_handoff,
                Delivery.history, Delivery.status, notify, planned_target,
@@ -181,7 +245,10 @@ def main():
                          help="validate only the given policy and print its canonical digest")
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
+    display.add_argument("--local-no-eval", action="store_true", help="fresh synthetic local static A/B/rollback, no Git queue or Eval")
     args = parser.parse_args()
+    if args.local_no_eval and args.policy is not None:
+        parser.error("local no-Eval fixture does not load an external policy")
     if args.validate_policy is not None:
         if args.save_state is not None or args.policy is not None:
             parser.error("validation cannot run an exercise or save state")
@@ -197,8 +264,12 @@ def main():
         return 0
     try:
         with tempfile.TemporaryDirectory() as folder:
-            summary, view = exercise(Path(folder).resolve(), config_json(args.policy or HERE / "examples/policy.json"),
-                                     save_state=args.save_state)
+            if args.local_no_eval:
+                summary = exercise_no_eval(Path(folder).resolve(),save_state=args.save_state)
+                view = None
+            else:
+                summary, view = exercise(Path(folder).resolve(), config_json(args.policy or HERE / "examples/policy.json"),
+                                         save_state=args.save_state)
         print(json.dumps(view if args.monitor else summary, indent=2))
     except Exception as exc:
         from protocol.deploy_protocol import Block

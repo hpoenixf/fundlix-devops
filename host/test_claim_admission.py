@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from demo.receiver import DEFAULT_POLICY
 from host.delivery import request_id
-from host.test_activation_contract import KEYPAIR, SIGN_WITH, VERIFY, node, synthetic_admission
+from demo.local_delivery import KEYPAIR, SIGN_WITH, VERIFY, node, synthetic_admission
 from protocol import claim_admission as c
 from protocol.deploy_protocol import Block, Ledger, canonical, digest, manifest
 

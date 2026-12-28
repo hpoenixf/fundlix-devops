@@ -1,5 +1,48 @@
 # From a reviewed revision to an observed result
 
+## Cold local install: no Eval, no GitHub account
+
+The current source candidate can be extracted from a standard immutable
+source archive and use the existing CLI without a Git working copy, npm,
+Docker, private repository, external DB, provider, or user-supplied key.
+The example **creates an isolated synthetic target**, not a real host
+installation. See [source archive provenance](RELEASE.md#source-archive-candidate).
+Use a non-root POSIX account with Python 3.12+ (including its standard SQLite
+module), Node 24 or another validated current Node with standard Ed25519
+crypto, writable private temporary storage and IPv4 loopback. Node generates
+only an in-memory fixture signing key. No real issuer or capacity/charge
+authority is enrolled.
+
+After independently verifying the exact reviewed archive checksum and
+extracting it into a new private location, from its `fundlix-devops/`
+directory:
+
+```sh
+work=$(mktemp -d)
+python3 -I -B demo/upgrade.py --local-no-eval --save-state "$work/state" > "$work/report.json"
+target=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["targetId"])' "$work/report.json")
+rid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["forwardRequestId"])' "$work/report.json")
+python3 -I -B host/readback.py --state "$work/state/$target" --request "$rid"
+```
+
+Expect two newly generated product identities A/B, two installed slots,
+three real temporary worker starts (fresh A, B, original A), independently
+read HTTP 200 body digests A/B/A, selected generation 2, no live workers left
+after exit, no model/acceptance reader calls and no imported Eval evidence
+module. None reports `not_configured`; a configured but off policy reports
+`not_requested`. Both are **not PASS** for Eval. The original forward
+request remains readable and accepted at its historical generation but
+`selectionState=superseded`; rollback is a separate reviewed request.
+All results carry `productionQualification=false`, `releaseEligible=false`.
+The CLI cannot point at your own production target or infer credentials.
+It accepts a new snapshot output path only, and readback can run with
+Python alone. The worker serves only its generated page on a temporary
+loopback port; no persistent new service. Actual release qualification still
+requires protected admission, live adapters and independently observed runtime.
+
+The full RC2 synthetic Git/SQL/npm/notification exercise remains separately
+reproducible below; it is not a dependency of this no-Eval local scenario.
+
 ## First run
 
 Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/usr/bin/git`, private temporary storage and IPv4 loopback. Use an audited checkout. The exercise runs offline after cloning. It installs only its own synthetic npm package in a disposable directory.
