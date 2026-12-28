@@ -18,7 +18,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
-PHASES = {"migration", "qualification", "capability", "register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "observe",
+PHASES = {"migration", "qualification", "capability", "register", "verify", "preflight", "configure", "install", "stop", "switch", "start", "restart", "observe",
           "health", "acceptance", "evaluate", "publish", "rollback", "recover", "schedule",
           "model", "generation", "delivery", "monitor", "unknown"}
 OUTCOMES = {"queued", "claimed", "running", "pass", "fail", "blocked", "unknown", "pending",

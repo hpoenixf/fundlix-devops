@@ -7,10 +7,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from demo.receiver import ReceiverFixture, target, DEFAULT_POLICY, Operator, identity, intent_for
+from demo.local_delivery import Fixture
 from host.delivery import request_id
 from host.monitor_adapters import planned_target
 from host.monitor_center import MAX_EVENTS, monitor
-from protocol.deploy_protocol import digest
+from protocol.deploy_protocol import digest, Ledger
 
 
 class PlannedMonitor(unittest.TestCase):
@@ -31,6 +32,52 @@ class PlannedMonitor(unittest.TestCase):
                                candidate_version="fixture-b", source=self.source)
         return monitor(dict(schema="deploy-monitor-input@1", dataKind="synthetic",
                             window=dict(start=150, end=1000), targets=[value]), now=1000)["targets"][0]
+
+    def test_v2_interrupted_restart_remains_readable_after_reopen(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as work:
+            op = Fixture(Path(work).resolve())
+            try:
+                before = op.checkpoint()
+                intent = op.candidate(1, before, old=op.baseline, restart=True)
+                rid = request_id(intent)
+                child = op.child
+
+                def interrupted(intent, checkpoint, *, reauthorize):
+                    reauthorize()
+                    op.stop()  # real local child stops before the replacement can start
+                    raise TimeoutError("synthetic lost restart response")
+
+                with patch.object(op, "restart", side_effect=interrupted):
+                    result = op.launch(intent)
+                self.assertEqual((result["phase"], result["unresolvedStep"]), ("observe-only", "restart"))
+                self.assertIsNotNone(child.poll())
+                self.assertIsNone(op.child)
+                self.assertEqual(op.starts, 1)
+                self.assertEqual(op.checkpoint(), before)
+                history = op.receiver.history(rid)
+                self.assertEqual(history[-1]["unresolvedStep"], "restart")
+                op.db.close()
+                op.db = Ledger(op.root / "ledger.sqlite3")
+                op.receiver.ledger = op.db
+                status = op.receiver.status(rid)
+                self.assertEqual(status["latestObservation"], history[-1])
+
+                projection = planned_target(op.receiver, rid, application="example", component="web",
+                                            candidate_version="fixture-restart", source=self.source)
+                view = monitor(dict(schema="deploy-monitor-input@1", dataKind="synthetic",
+                                    window=dict(start=150, end=1000), targets=[projection]), now=1000)["targets"][0]
+                self.assertEqual(len(view["events"]), 1)
+                event = view["events"][0]
+                self.assertEqual((event["phase"], event["outcome"], event["failureClass"], event["candidateBinding"]),
+                                 ("restart", "unknown", "unknown", "unbound"))
+                self.assertFalse(view["progress"]["allCurrentAndPassing"])
+                self.assertEqual({s["name"]: s["state"] for s in view["progress"]["steps"]},
+                                 {"health": "missing", "original-receipt": "unknown"})
+                self.assertEqual(op.receiver.history(rid), history)
+                self.assertEqual(op.receiver.status(rid), status)
+                self.assertEqual(op.checkpoint(), before)
+            finally:
+                op.close()
 
     def test_repeated_timeouts_and_same_second_retries_survive_reopen(self):
         with patch.object(self.adapter, "running", side_effect=TimeoutError):
