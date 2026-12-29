@@ -130,13 +130,20 @@ class SyntheticAuthority:
         self.authority[request_id(intent)] = signature
 
     def authorize(self, target, intent, rid):
-        signature = self.authority.get(rid)
-        if not signature or target != self.target or not node(VERIFY, {"message": canonical(intent),
-                        "signature":signature,"publicKey":self.key["publicKey"]}):
+        if target != self.target:
+            return False
+        return self.verify_intent(target, intent, self.authority.get(rid), self.key["publicKey"])
+
+    @staticmethod
+    def verify_intent(target, intent, signature, public_key):
+        """Read-only verification works after discarding the synthetic private key."""
+        pin = hashlib.sha256(public_key.encode()).hexdigest()
+        if not signature or pin != target["authorityKeySha256"] or not node(VERIFY, {
+                "message": canonical(intent), "signature": signature, "publicKey": public_key}):
             return False
         return dict(schema="deploy-authorization@1", authorityRef=target["authorityRef"],
                     intentSha256=digest(intent), statementSha256=digest(intent),
-                    signatureSha256=hashlib.sha256(base64.b64decode(signature)).hexdigest(), keySha256=self.key_pin,
+                    signatureSha256=hashlib.sha256(base64.b64decode(signature)).hexdigest(), keySha256=pin,
                     signatureVerified=True, namespace="synthetic-fixture")
 
 

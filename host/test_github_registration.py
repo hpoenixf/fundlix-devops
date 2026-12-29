@@ -19,7 +19,8 @@ from host.receiver_queue import fetch_request
 from protocol.deploy_protocol import Block, canonical, digest
 
 
-class Registration(unittest.TestCase):
+class ControlCheckout(unittest.TestCase):
+    """Only the disposable control checkout and its Git transport."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -33,15 +34,6 @@ class Registration(unittest.TestCase):
         self.run_git(self.checkout, "commit", "--allow-empty", "-m", "Provision queue")
         self.run_git(self.checkout, "push", "origin", registration.QUEUE)
         self.parent = self.tip()
-        self.op = ReceiverFixture(self.home)
-        self.addCleanup(self.op.close)
-        self.op.enroll()
-        self.intent, self.adapter = self.op.candidate("b", 2)
-        self.intent["origin"] = dict(issuer="github-issue", repositoryId="github:42", eventId="2")
-        self.packet = reference(self.intent)
-        self.env = dict(GITHUB_EVENT_NAME="issues", GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY_ID="42",
-                        PRIVATE_CONTROL="true", ISSUE_ACTION="opened", ISSUE_NUMBER="2",
-                        APPROVED_REFERENCE=canonical(self.packet), ACKNOWLEDGED_PARENT=self.parent)
         self.output = self.home / "outputs"
 
     def run_git(self, cwd, *args):
@@ -53,9 +45,23 @@ class Registration(unittest.TestCase):
         return self.run_git(self.remote, "rev-parse", registration.QUEUE)
 
     def launch(self, cwd=None, output=None, **env):
+        routing = dict(GITHUB_EVENT_NAME="issues", GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY_ID="42",
+                       PRIVATE_CONTROL="true", ISSUE_ACTION="opened", ISSUE_NUMBER="2",
+                       APPROVED_REFERENCE=canonical(self.packet), ACKNOWLEDGED_PARENT=self.parent)
         return subprocess.run([sys.executable, "-I", "-B", str(ROOT / "host/github_registration.py")],
-                              env={**self.clean, **self.env, "GITHUB_OUTPUT": str(output or self.output), **env},
+                              env={**self.clean, **routing, "GITHUB_OUTPUT": str(output or self.output), **env},
                               cwd=cwd or self.checkout, capture_output=True, timeout=15)
+
+
+class Registration(ControlCheckout):
+    def setUp(self):
+        super().setUp()
+        self.op = ReceiverFixture(self.home)
+        self.addCleanup(self.op.close)
+        self.op.enroll()
+        self.intent, self.adapter = self.op.candidate("b", 2)
+        self.intent["origin"] = dict(issuer="github-issue", repositoryId="github:42", eventId="2")
+        self.packet = reference(self.intent)
 
     def test_short_registration_exits_before_claim_and_independent_callback(self):
         self.op.grants.add(digest(self.intent))

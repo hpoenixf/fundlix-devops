@@ -12,6 +12,29 @@ python3 -B -m unittest -v host.test_github_registration
 
 The test uses two local checkouts, a disposable bare Git repository and a fictional Issue. The registration process exits with zero claims. A separate relay fetches the one regular blob and a trusted fixture resolves it. The original executor starts B once. After reopening, the same intent gets readback only, independent acceptance succeeds and the fake Issue API sees one comment. Other cases cover competing writers, a lost push acknowledgement, malformed queue contents, changed intent and a stale parent. No GitHub, billing or host access is needed.
 
+## Verify a two-phase handoff without deployment
+
+Run the [control-only test](host/test_protected_handoff.py) with Python 3.12+, Git and Node with standard Ed25519 support.
+
+```sh
+python3 -B -m unittest -v host.test_protected_handoff
+```
+
+This synthetic test stops at signature verification. It reuses the local Git registration and relay, uses different keys for preflight and signing, and forbids receiver dispatch, claims and slot changes. It exercises both arrival orders, missing and late notifications, changed inputs, concurrent continuations, lost acknowledgement and readback from disk with only the public key. The public v2 verifier accepts only synthetic authority. Live enrollment and protected integration remain unqualified.
+
+Use [continue_handoff](host/protected_handoff.py) in the existing protected control checkout. Keep the signer and its key out of the queue writer, preflight worker and target. During initial qualification use an isolated lane with no deployment consumer. A notification carries only the original `delivery-reference@1`. Either source may arrive first. If a notification is lost, recover that same locator from the protected original.
+
+The operator supplies the enrolled target, trusted clock and four installed callbacks.
+
+| Callback | Required behavior |
+| --- | --- |
+| `resolve_registration(request_id)` | Authenticate the original registration workflow run ID and attempt. Independently check its successful queue commit and exact blob against the protected record and original Issue (repository ID and number). Recheck current approval. Return the frozen v2 intent, original run ID and attempt, and decision. Return `None` for a missing record. |
+| `verified_preflight(request_id)` | Independently verify the enrolled producer, original checks and evidence. Return the verified projection checked by `signing_scope`, or `None` if missing. It binds the exact reference, run and attempt, target, manifest, artifact, generation, predecessor activation, result, observation time and evidence digest. |
+| `sign_once(request_id, scope_digest)` | Under the protected signer's existing atomic guard, resolve both originals again, recheck approval and freshness with `signing_scope`, and compare the digest. Reserve durably by request ID before signing only the canonical v2 intent. Retain the scope digest alongside the signature for audit. Keep uncertain attempts reserved. Concurrent calls can produce at most one signature. |
+| `read_status(request_id)` | Return `"absent"` only for authoritative proof of no attempt. Return `None` for unavailable, reserved or uncertain state. For a completed issue, reverify the stored signature with the enrolled public key and return the original intent and verification report. |
+
+Missing inputs leave the handoff `pending`. A lost signing reply permits only [read_handoff](host/protected_handoff.py) on the original request until reconciled. A late duplicate can read a historical `signed` result after expiry. This grants no new authority and says nothing about deployment. Keep the existing receiver's own current authorization and admission checks.
+
 ## Connect the existing router
 
 1. Keep the existing [enrollment and authorization](DELIVERY.md#one-time-integration). Install the reviewed `host/` and `protocol/` together in the control checkout. Copy the example to `.github/workflows/register-issue.yml` there. Use a trusted default branch and the existing router's credentials and access restrictions. Restrict writes to the dedicated queue. Avoid installing this writer beside another writer for the same queue.
