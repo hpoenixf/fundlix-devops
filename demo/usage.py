@@ -1,4 +1,4 @@
-"""Summarize a small explicit set of saved synthetic delivery-status@1 documents."""
+"""Summarize a small explicit set of saved synthetic delivery and product status documents."""
 import argparse
 from collections import Counter
 import json
@@ -9,6 +9,7 @@ if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from demo.smoke import config_json
+from protocol.activation_contract import PRODUCT_OPERATIONS
 from protocol.claim_admission import uint
 from protocol.deploy_protocol import CHANGES, KEY, SHA, canonical, matches, need, shape
 
@@ -54,12 +55,18 @@ def reservation(row, total):
 def validated(row):
     # Project only the bounded identity, state and timing fields. Raw observations
     # never appear in this report. Their contents still matter for deduplication.
-    need(type(row) is dict and row["schema"] == "delivery-status@1"
-         and row["authorizesMutation"] is False and row["phase"] in PHASES
+    if type(row) is dict and row.get("schema") == "product-status@1":
+        need(row["operation"] in PRODUCT_OPERATIONS and row["selectionState"] == "independent"
+             and row["kind"] == "application" and row["releaseEligible"] is False
+             and row["phase"] in ("observe-only", "accepted", "blocked")
+             and row["measuredStages"] == {} and row["measuredTotal"] is None, INVALID)
+    else:
+        need(type(row) is dict and row["schema"] == "delivery-status@1"
+             and matches(SHA, row["selectedArtifactSha256"]), INVALID)
+    need(row["authorizesMutation"] is False and row["phase"] in PHASES
          and row["kind"] in ("application", "executor", *CHANGES)
          and row["selectionState"] in ("current", "superseded", "unconfirmed", "independent")
-         and all(matches(SHA, row[key]) for key in ("requestId", "policySha256",
-                                                   "artifactSha256", "selectedArtifactSha256")), INVALID)
+         and all(matches(SHA, row[key]) for key in ("requestId", "policySha256", "artifactSha256")), INVALID)
     stages, total = row["measuredStages"], row["measuredTotal"]
     need(type(stages) is dict and set(stages) <= set(STAGES), INVALID)
     for stage in stages.values():

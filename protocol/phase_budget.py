@@ -6,14 +6,9 @@ Deployment continues through Ledger.claim; collection reads the original.
 import json
 
 from . import activation_contract, claim_admission as budget
+from .claim_admission import phase_bucket
 from .deploy_protocol import (KEY, SHA, bound_contract, canonical, digest, manifest,
                               matches, need, shape, validate_request)
-
-
-def phase_bucket(environment, phase):
-    """Separate release allocations in the existing environment bucket map."""
-    need(phase in ("ci", "evaluate", "publish") and matches(KEY, environment), "COST_PHASE_INVALID")
-    return digest(["delivery-cost-bucket@1", environment, phase])
 
 
 def _binding(ledger, target, intent, phase):
@@ -26,7 +21,7 @@ def _binding(ledger, target, intent, phase):
     question = budget.admission_binding(target, intent, rid)
     return dict(question, phase=phase, namespace="synthetic-fixture",
                 bucket=phase_bucket(target["environment"], phase),
-                reservationId=digest(["delivery-phase-cost@1", rid, phase]))
+                reservationId=budget.phase_reservation_id(rid, phase))
 
 
 def _existing(db, question):
@@ -62,10 +57,11 @@ def reserve_phase(ledger, target, intent, phase, *, clock, read_approved):
     # The approval envelope and a different issue number cannot buy another
     # attempt for the same immutable effect.
     effect = digest(["delivery-phase-effect@1", q["effectKey"], phase])
+    independent = budget.independent_effect_key(target, intent, phase) if phase != "ci" else None
     with ledger.write():
         if _existing(db, q):
             return "readback-only"
-        need(not db.execute("SELECT 1 FROM effect_claims WHERE effect_key=?", (effect,)).fetchone(),
+        need(not db.execute("SELECT 1 FROM effect_claims WHERE effect_key IN (?,?)", (effect, independent)).fetchone(),
              "EFFECT_ALREADY_CLAIMED")
         now = clock()
         need(budget.uint(now) and intent["issuedAt"] <= now < intent["expiresAt"], "INTENT_EXPIRED")

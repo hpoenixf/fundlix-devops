@@ -12,14 +12,42 @@ else:
     from deploy_protocol import KEY, SHA, canonical, digest, matches, need, shape
 
 MAX = 2**53 - 1
+INDEPENDENT_PHASES = {"evaluate": "evaluate", "publish-release": "publish"}
 
 
 def uint(value):
     return type(value) is int and 0 <= value <= MAX
 
 
+def phase_bucket(environment, phase):
+    """Separate release allocations in the existing environment bucket map."""
+    need(phase in ("ci", "evaluate", "publish") and matches(KEY, environment), "COST_PHASE_INVALID")
+    return digest(["delivery-cost-bucket@1", environment, phase])
+
+
+def _bucket(target, intent):
+    phase = INDEPENDENT_PHASES.get(intent["operation"])
+    return phase_bucket(target["environment"], phase) if phase else target["environment"]
+
+
+def phase_reservation_id(rid, phase):
+    return digest(["delivery-phase-cost@1", rid, phase])
+
+
+def independent_effect_key(target, intent, phase):
+    """Same work whether requested independently or after a deployment."""
+    key = ["delivery-independent-effect@1", target["target"], target["environment"], release_key(intent), phase]
+    if phase == "evaluate":
+        evaluation = intent["plan"]["policy"]["evaluation"]
+        key.extend([evaluation["providerRef"], evaluation["planSha256"]])
+    return digest(key)
+
+
 def effect_key(target, intent):
     """Logical effect excludes issue/nonce/TTL, proof envelope and budgets."""
+    phase = INDEPENDENT_PHASES.get(intent["operation"])
+    if phase:
+        return independent_effect_key(target, intent, phase)
     p = intent["plan"]
     return digest(["delivery-effect@1", target["target"], target["environment"],
                    intent["generation"], p["expectedActivationSha256"], intent["operation"],
@@ -76,7 +104,7 @@ def capacity_ok(capacity, *, now, target, intent):
 def admission_binding(target, intent, rid):
     return {"requestId": rid, "intentSha256": digest(intent), "target": target["target"],
             "manifestDigest": intent["manifestDigest"], "generation": intent["generation"],
-            "effectKey": effect_key(target, intent), "phase": "host-effect"}
+            "effectKey": effect_key(target, intent), "phase": INDEPENDENT_PHASES.get(intent["operation"], "host-effect")}
 
 
 def _counts(value, buckets):
@@ -105,7 +133,7 @@ def validate_paid(target, intent, cost, now):
          and all(uint(p[k]) for k in nums) and p["periodStart"] <= now < p["periodEnd"]
          and type(p["bucketCaps"]) is dict and 0 < len(p["bucketCaps"]) <= 64
          and all(matches(KEY, k) and uint(v) for k, v in p["bucketCaps"].items())
-         and target["environment"] in p["bucketCaps"]
+         and _bucket(target, intent) in p["bucketCaps"]
          and sum(p["bucketCaps"].values()) <= p["releaseCap"], "BUDGET_POLICY_UNKNOWN")
     need(shape(b, bf) and all(b[k] == p[k] for k in ("scope", "period", "release"))
          and uint(b["policyRevision"]) and b["policyRevision"] == p["revision"]
@@ -182,7 +210,7 @@ def _budget_snapshot(db, target, intent, cost, now):
     need(uint(now), "BUDGET_POLICY_UNKNOWN")
     p, b = validate_paid(target, intent, cost, now)
     account, release = _policy_rows(db,p,b)
-    scope, period, release_id, bucket = p["scope"],p["period"],p["release"],target["environment"]
+    scope, period, release_id, bucket = p["scope"],p["period"],p["release"],_bucket(target, intent)
     # Provider aggregate includes these independently identified settlements once;
     # compare all local receipts for its account period and entire release.
     account_paid = list(db.execute("SELECT billing_id,billed FROM cost_reservations WHERE scope=? AND billed_period=? AND settlement IS NOT NULL",
@@ -266,6 +294,17 @@ def first_claim(db, target, intent, rid, admission, now):
     need(capacity_ok(admission["capacity"], now=now,target=target,intent=intent),"CAPACITY_UNCONFIRMED")
     need(not db.execute("SELECT 1 FROM effect_claims WHERE effect_key=?", (expected["effectKey"],)).fetchone(),
          "EFFECT_ALREADY_CLAIMED")
+    if intent["operation"] in INDEPENDENT_PHASES:
+        # Existing paid phases are keyed by their original deployment. Keep
+        # that key intact and compare the frozen candidate, even after billing.
+        phase = expected["phase"]
+        for prior_id, raw in db.execute("SELECT id,intent FROM requests WHERE target=? AND switched=1",
+                                        (target["target"],)):
+            prior = json.loads(raw)
+            if (prior.get("plan", {}).get("schema") == "delivery-plan@2"
+                    and independent_effect_key(target, prior, phase) == expected["effectKey"]):
+                need(not db.execute("SELECT 1 FROM effect_claims WHERE request=?",
+                                    (phase_reservation_id(prior_id, phase),)).fetchone(), "EFFECT_ALREADY_CLAIMED")
     for resource in target["resourceRefs"]:
         need(not db.execute("SELECT 1 FROM resource_claims WHERE resource=?", (resource,)).fetchone(),
              "CONFLICT_RESOURCE_UNRESOLVED")
@@ -275,6 +314,8 @@ def first_claim(db, target, intent, rid, admission, now):
              "COST_UNPROVEN")
     else:
         reserve(db,target,intent,rid,cost,now)
+    if intent["operation"] in INDEPENDENT_PHASES:
+        admission = dict(admission, claimedAt=now)
     db.execute("INSERT INTO effect_claims VALUES (?,?,?)", (rid,expected["effectKey"],canonical(admission)))
     for resource in target["resourceRefs"]:
         db.execute("INSERT INTO resource_claims VALUES (?,?)", (resource,rid))

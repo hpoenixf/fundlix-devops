@@ -2,9 +2,11 @@
 import copy
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from demo.usage import summarize
 from demo.local_delivery import Fixture, SyntheticAuthority, synthetic_admission
 from host.delivery import reference, request_id
 from protocol import claim_admission as budget
@@ -24,6 +26,7 @@ class PhaseTests(unittest.TestCase):
         def enroll(op, kind):
             init(op, kind)
             op.target["costScopeRef"] = "demo-billing"
+            op.target["operations"].extend(["evaluate", "publish-release"])
 
         with patch.object(SyntheticAuthority, "__init__", enroll):
             self.op = Fixture(Path(folder.name).resolve())
@@ -220,3 +223,61 @@ class PhaseTests(unittest.TestCase):
     def test_pending_deployment_blocks_publish(self):
         self.assertEqual(self.op.settle(self.i)["phase"], "accepted")
         self.check_pending_deployment("publish")
+
+    def claim_operation(self, phase, *, paid):
+        # Same release and frozen evaluation, different request and configuration.
+        intent = self.op.candidate(92 if phase == "evaluate" else 93, None, old=self.i,
+                                   configure=True, settings=self.i["plan"]["policy"])
+        intent["operation"] = "evaluate" if phase == "evaluate" else "publish-release"
+        intent["plan"]["requirements"] = {}
+        rid = request_id(intent)
+        cost = self.cost(self.caps[self.bucket(phase)]) if paid else None
+
+        def admit(target, request, binding):
+            self.assertEqual(binding["phase"], phase)
+            return synthetic_admission(target, request, binding, cost=cost)
+
+        def record(request, key):
+            # The correct bucket must already be reserved before the paid effect.
+            held = self.op.db.reservation(self.t, key)
+            self.assertEqual(held["bucket"], self.bucket(phase))
+            receipts[key] = dict(reference=reference(request), operation=request["operation"],
+                                 namespace="synthetic-fixture", result="complete", observedAt=self.now,
+                                 evidenceSha256=digest("provider readback"))
+
+        receipts = {}
+        adapter = SimpleNamespace(ref=self.t["adapterRef"], verify=self.op.verify, read=receipts.get,
+                                  **{intent["operation"].replace("-", "_"): record})
+        self.op.sign(intent)
+        with patch.object(self.op.receiver, "admission_reader", admit):
+            result = self.op.receiver.receive(reference(intent), intent, adapter)
+        self.assertEqual(result["phase"], "accepted")
+        return rid
+
+    def check_shared_reservations(self, deployed, independent):
+        self.limit = 13
+        self.assertEqual(self.op.settle(self.i)["phase"], "accepted")
+        self.assertEqual(self.reserve(deployed), "first-reservation")
+        self.reopen()
+        with self.assertRaisesRegex(Block, "EFFECT_ALREADY_CLAIMED"):
+            self.claim_operation(deployed, paid=False)
+        rid = self.claim_operation(independent, paid=True)
+        self.reopen()
+        saved = self.op.receiver.status(rid)
+        summary = summarize([saved, saved])
+        self.assertEqual((summary["uniqueRequests"], summary["billedRequests"], summary["estimatedRequests"]),
+                         (1, 0, 0))
+        self.assertEqual(summary["requests"][0]["recordedReservation"]["reservedMicros"], self.caps[self.bucket(independent)])
+        held = budget.cost_view(self.op.db.db, rid)
+        bucket = self.bucket(independent)
+        self.assertEqual((held["bucket"], held["reservedMicros"]), (bucket, self.caps[bucket]))
+        with self.assertRaisesRegex(Block, "EFFECT_ALREADY_CLAIMED"):
+            self.reserve(independent)
+        self.assertIsNone(phase_status(self.op.db, self.t, self.i, independent))
+        self.assertEqual(self.reserve(deployed, read_approved=Mock(side_effect=AssertionError)), "readback-only")
+
+    def test_independent_publication_shares_deployment_budget(self):
+        self.check_shared_reservations("evaluate", "publish")
+
+    def test_independent_evaluation_shares_deployment_budget(self):
+        self.check_shared_reservations("publish", "evaluate")

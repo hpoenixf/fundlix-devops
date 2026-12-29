@@ -20,6 +20,13 @@ class Adapter(Protocol):
     def inspect(self, intent, challenge): ...  # independent, fresh, read only
 
 
+class Product(Protocol):
+    """Installed product policy, independent readback and the one selected method."""
+    ref: str
+    def verify(self, intent): ...
+    def read(self, request_id): ...
+
+
 class Release(Adapter, Protocol):
     def install(self, intent, checkpoint): ...
     def installed(self, intent): ...
@@ -36,7 +43,7 @@ def request_id(intent):
 
 def reference(intent):
     """The short registration job can exit after recording this pointer."""
-    validate_request(intent, planned=True)
+    validate_request(intent, planned=True, product=True)
     need("plan" in intent, "PLAN_REQUIRED")
     return {"schema": "delivery-reference@1", "requestId": request_id(intent), "intentSha256": digest(intent)}
 
@@ -91,11 +98,13 @@ def usage(settings, elapsed_ms, *, billed_micros=None):
 class Delivery:
     """Use one Ledger and the existing receiver lock, including during readback."""
 
-    def __init__(self, ledger, target, authorize, *, clock=time.time, activation_reader=None, evidence_reader=None, admission_reader=None):
+    def __init__(self, ledger, target, authorize, *, clock=time.time, activation_reader=None,
+                 evidence_reader=None, admission_reader=None, product_evidence_reader=None):
         self.ledger, self.target, self.authorize, self.clock = ledger, target, authorize, clock
         # Installed readers are independent of the mutator and never selected by intent.
         self.activation_reader, self.evidence_reader = activation_reader, evidence_reader
         self.admission_reader = admission_reader
+        self.product_evidence_reader = product_evidence_reader
 
     def _record(self, intent, phase, outcome, checks=None, *, actual=None, evaluation=None):
         rid = request_id(intent)
@@ -169,9 +178,14 @@ class Delivery:
             return self._record(intent, "observe-only", "unconfirmed")
         return current
 
-    def receive(self, packet, intent, adapter: Release | Change):
+    def receive(self, packet, intent, adapter: Release | Change | Product):
         start = time.monotonic_ns()
         need(packet == reference(intent), "ORIGINAL_REFERENCE_MISMATCH")
+        if intent["operation"] in contract.PRODUCT_OPERATIONS:
+            from host.product_operation import submit
+            return submit(self.ledger, self.target, packet, intent, authorize=self.authorize,
+                          admission_reader=self.admission_reader, adapter=adapter, clock=lambda: int(self.clock()),
+                          read_evidence=self.product_evidence_reader)
         rid = request_id(intent)
         # Work on the exact approved snapshot, never on a mutable caller object.
         intent = json.loads(canonical(intent))
@@ -279,6 +293,9 @@ class Delivery:
         """Read original settlement, current ledger selection and measured totals independently."""
         record = self.ledger.original(self.target, rid)
         intent = record["intent"]
+        if intent["operation"] in contract.PRODUCT_OPERATIONS:
+            from host.product_operation import status
+            return status(self.ledger, self.target, dict(reference(intent), requestId=rid))
         need(reference(intent)["requestId"] == rid and intent["target"] == self.target["target"]
              and record["phase"] in ("claimed", "installed", "switched", "observe-only", "accepted", "blocked")
              and record["outcome"] in (None, "install-observed", "active-observed", "unconfirmed",
@@ -362,11 +379,15 @@ class Delivery:
         self._save(intent, evidence)
         return evidence
 
-    def collect(self, rid, adapter: Release | Change):
+    def collect(self, rid, adapter: Release | Change | Product):
         """Observe this original only. May persist evidence, never calls a mutator."""
         start = time.monotonic_ns()
         row = self.ledger.original(self.target, rid)
         intent = row["intent"]
+        if intent["operation"] in contract.PRODUCT_OPERATIONS:
+            from host.product_operation import collect
+            return collect(self.ledger, self.target, dict(reference(intent), requestId=rid),
+                           adapter=adapter, clock=lambda: int(self.clock()))
         need("plan" in intent and adapter.kind == intent["plan"]["kind"], "ADAPTER_MISMATCH")
         if row["phase"] in ("accepted", "blocked"):
             return self.ledger.lookup(rid)

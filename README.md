@@ -51,6 +51,10 @@ python3 -I -B demo/smoke.py --config demo/examples/synthetic.json
 
 The demo verifies two data-only artifacts, installs and switches local slots, reads a separate acceptance result, and rolls back to the exact previous artifact. It creates temporary isolated state and leaves no service running. The demo's receipts are **synthetic**, not production qualification.
 
+## Choose a single operation
+
+[Use one approved request](GITHUB.md#choose-one-operation-per-issue) to evaluate, deploy, publish, roll back or upgrade the executor. Each product has its own artifact and release policy. The following stages describe the deployment example only.
+
 ## A simple mental model
 
 | Stage | Evidence |
