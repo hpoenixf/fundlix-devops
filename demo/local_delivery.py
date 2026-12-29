@@ -59,9 +59,10 @@ def h(o): return hashlib.sha256(enc(o).encode()).hexdigest()
 profile=json.loads(Path(sys.argv[1]).read_text())
 package={p.name:p.read_text() for p in Path.cwd().iterdir()}
 meta=json.loads(package['package.json'])
+config=json.loads(Path(sys.argv[2]).read_text())
 actual=dict(profile,artifact=dict(repositoryId=meta['repositoryId'],revision=meta['revision'],
     digest=dict(algorithm='sha256',value=h(package))),version=meta['version'],tree=meta['tree'],
-    configSha256=h(json.loads(Path(sys.argv[2]).read_text())),
+    configSha256=h(config),
     migrationSha256=meta['migrationSha256'],
     instanceSha256=h([os.getpid(),secrets.token_hex(24)]))
 page=package['page'].encode('utf-8')
@@ -73,6 +74,7 @@ class Page(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type','text/html; charset=utf-8')
         self.send_header('Content-Length',str(len(page)))
+        self.send_header('Cache-Control','max-age='+str(config['maxAgeSeconds']))
         self.end_headers()
         self.wfile.write(page)
     def log_message(self,*args): pass
@@ -103,7 +105,42 @@ def synthetic_admission(target,intent,question,*,now=150,cost=None):
                 cost=cost if cost is not None else dict(kind="no-cost",proofSha256=digest("known-zero fixture"),worstMicros=0))
 
 
-class Fixture:
+class SyntheticAuthority:
+    """One ephemeral local signer per fixture. No operator keys or issuer trust."""
+
+    def __init__(self, kind):
+        self.key = node(KEYPAIR, {})
+        self.key_pin = hashlib.sha256(self.key["publicKey"].encode()).hexdigest()
+        prefix, adapter = ("site", "static-fixture") if kind == "application" else (kind, kind + "-fixture")
+        self.target = dict(schema="deploy-target@2", target=prefix + "-" + secrets.token_hex(8),
+                           environment="sandbox", repositoryId="repo:" + secrets.token_hex(6),
+                           authorityRef="operator-test", authorityKeySha256=self.key_pin, adapterRef=adapter, kind=kind,
+                           capacityRef="fixture-capacity", costScopeRef=None,
+                           resourceRefs=["resource-" + secrets.token_hex(8)], providerRefs=["fixture-eval"],
+                           operations=["deploy", "rollback", "configure", "restart"],
+                           acceptanceChecks=["health"], rollback=True)
+        self.authority = {}
+        self.settings = dict(DEFAULT_POLICY, schema="delivery-policy@2", optionalChecks=[],
+                             evaluation=dict(mode="off", location="none", providerRef=None,
+                                             planSha256=None, expectedTotal=None))
+
+    def sign(self, intent, *, wrong=False):
+        key = node(KEYPAIR, {}) if wrong else self.key
+        signature = node(SIGN_WITH, {"message": canonical(intent), "privateKey": key["privateKey"]})
+        self.authority[request_id(intent)] = signature
+
+    def authorize(self, target, intent, rid):
+        signature = self.authority.get(rid)
+        if not signature or target != self.target or not node(VERIFY, {"message": canonical(intent),
+                        "signature":signature,"publicKey":self.key["publicKey"]}):
+            return False
+        return dict(schema="deploy-authorization@1", authorityRef=target["authorityRef"],
+                    intentSha256=digest(intent), statementSha256=digest(intent),
+                    signatureSha256=hashlib.sha256(base64.b64decode(signature)).hexdigest(), keySha256=self.key_pin,
+                    signatureVerified=True, namespace="synthetic-fixture")
+
+
+class Fixture(SyntheticAuthority):
     """Installed synthetic adapter plus separate running-process reader.
 
     All package parameters chosen after engine bytes are read. Actual version,
@@ -112,17 +149,9 @@ class Fixture:
     protocol_version = 2
     kind = "application"
 
-    def __init__(self, root):
+    def __init__(self, root, *, ledger_path=None):
+        super().__init__(self.kind)
         self.root = root
-        self.key = node(KEYPAIR, {})
-        self.key_pin = hashlib.sha256(self.key["publicKey"].encode()).hexdigest()
-        self.target = dict(schema="deploy-target@2", target="site-" + secrets.token_hex(8),
-                           environment="sandbox", repositoryId="repo:" + secrets.token_hex(6),
-                           authorityRef="operator-test", authorityKeySha256=self.key_pin, adapterRef="static-fixture", kind=self.kind,
-                           capacityRef="fixture-capacity", costScopeRef=None,
-                           resourceRefs=["resource-" + secrets.token_hex(8)], providerRefs=["fixture-eval"],
-                           operations=["deploy", "rollback", "configure", "restart"],
-                           acceptanceChecks=["health"], rollback=True)
         self.slots_root = root / "slots"
         self.slots_root.mkdir(mode=0o700)
         self.slots = NativeSlots(self.slots_root, ("package.json", "page"), lambda files: None, lambda: None)
@@ -133,12 +162,9 @@ class Fixture:
         self.starts = 0
         self.installs = 0
         self.material = {}
-        self.authority = {}
+        self.material_config = {}
         self.rollback_reviews = {}
-        self.settings = dict(DEFAULT_POLICY, schema="delivery-policy@2", optionalChecks=[],
-                             evaluation=dict(mode="off", location="none", providerRef=None,
-                                             planSha256=None, expectedTotal=None))
-        self.db = Ledger(root / "ledger.sqlite3")
+        self.db = Ledger(ledger_path or root / "ledger.sqlite3")
         self.receiver = Delivery(self.db, self.target, self.authorize, clock=lambda: 150,
                                  activation_reader=self.read_actual, admission_reader=self.admission)
         try:
@@ -166,7 +192,7 @@ class Fixture:
                         migrationSha256=digest("no migration"))
             package = {"package.json": canonical(meta), "page": "<!doctype html><title>fixture-" + secrets.token_hex(24) + "</title>"}
             package_digest = digest(package)
-            cfg = dict(port=1024 + secrets.randbelow(64000), path="site-" + secrets.token_hex(8))
+            cfg = dict(maxAgeSeconds=secrets.randbelow(3600))
             source = dict(reviewSha256=digest(meta), transportSha256=digest(["transport", package]),
                           releaseProofSha256=digest(["release-proof", meta["revision"]]))
             self.material[package_digest] = package
@@ -174,12 +200,12 @@ class Fixture:
             plan = old["plan"]
             package_digest = old["artifact"]["digest"]["value"]
             meta = json.loads(self.material[package_digest]["package.json"])
-            cfg = self.material_config[plan["configSha256"]]
+            cfg = self._config(old)
+            need(cfg is not None, "FIXTURE_CONFIG")
             if configure:
-                cfg = dict(cfg, port=1024 + (cfg["port"] + 47) % 64000)
+                cfg = dict(maxAgeSeconds=(cfg["maxAgeSeconds"] + 47) % 3600)
                 need(digest(cfg) != plan["configSha256"], "FIXTURE_CONFIG")
             source = {k: plan[k] for k in ("reviewSha256", "transportSha256", "releaseProofSha256")}
-        self.material_config = getattr(self, "material_config", {})
         self.material_config[digest(cfg)] = cfg
         asset = dict(repositoryId=meta["repositoryId"], revision=meta["revision"],
                      digest=dict(algorithm="sha256", value=package_digest))
@@ -193,30 +219,28 @@ class Fixture:
                             digest(checkpoint["activation"]) if checkpoint else None),
                         policy=copy.deepcopy(settings or self.settings), **source))
 
-    def sign(self, intent, *, wrong=False):
-        key = node(KEYPAIR, {}) if wrong else self.key
-        signature = node(SIGN_WITH, {"message": canonical(intent), "privateKey": key["privateKey"]})
-        self.authority[request_id(intent)] = signature
-
-    def authorize(self, target, intent, rid):
-        signature = self.authority.get(rid)
-        if not signature or target != self.target or not node(VERIFY, {"message": canonical(intent),
-                        "signature":signature,"publicKey":self.key["publicKey"]}):
-            return False
-        return dict(schema="deploy-authorization@1", authorityRef=target["authorityRef"],
-                    intentSha256=digest(intent), statementSha256=digest(intent),
-                    signatureSha256=hashlib.sha256(base64.b64decode(signature)).hexdigest(), keySha256=self.key_pin,
-                    signatureVerified=True, namespace="synthetic-fixture")
+    def _config(self, intent):
+        """Snapshot the sole HTTP setting before checking the signed digest."""
+        pin = intent["plan"]["configSha256"]
+        source = self.material_config.get(pin)
+        if type(source) is not dict or set(source) != {"maxAgeSeconds"}:
+            return None
+        cfg = source.copy()
+        seconds = cfg["maxAgeSeconds"]
+        if type(seconds) is int and 0 <= seconds < 3600 and digest(cfg) == pin:
+            return cfg
+        return None
 
     def verify(self, intent):
         package = self.material.get(intent["artifact"]["digest"]["value"])
-        if package is None:
+        if package is None or self._config(intent) is None:
             return False
         meta = json.loads(package["package.json"])
         p = intent["plan"]
         return (digest(package) == intent["artifact"]["digest"]["value"] and
                 digest(meta) == p["reviewSha256"] and digest(["transport", package]) == p["transportSha256"]
                 and all(p[k] == meta[k] for k in ("version", "tree", "migrationSha256"))
+                and meta["repositoryId"] == intent["artifact"]["repositoryId"] == self.target["repositoryId"]
                 and intent["artifact"]["revision"] == meta["revision"]
                 and digest(["release-proof", meta["revision"]]) == p["releaseProofSha256"])
 
@@ -248,12 +272,14 @@ class Fixture:
     def installed(self, intent):
         return self.verify(intent) and digest(self.slots.read_files(intent["artifact"]["digest"]["value"])) == intent["artifact"]["digest"]["value"]
 
-    def _start(self, intent, generation):
-        self.stop()
-        self.config.write_text(canonical(self.material_config[intent["plan"]["configSha256"]]))
+    def _start(self, intent, generation, *, frozen=None):
+        cfg = self._config(intent) if frozen is None else frozen
+        need(cfg is not None and digest(cfg) == intent["plan"]["configSha256"], "FIXTURE_CONFIG")
+        self.config.write_text(canonical(cfg))
         self.scope.write_text(canonical(dict(schema="deploy-activation@1", target=self.target["target"],
                         manifestDigest=manifest(self.target), environment=self.target["environment"],
                         kind=self.kind, generation=generation)))
+        self.stop()
         self.child = subprocess.Popen([sys.executable, "-I", "-B", "-c", CHILD, str(self.scope), str(self.config)],
                         cwd=self.slots_root / self.slots.current(), text=True, stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={"LANG": "C.UTF-8"})
@@ -278,9 +304,16 @@ class Fixture:
             self.loopback_port = None
 
     def activate(self, intent, checkpoint, *, reauthorize):
+        frozen = self._config(intent)
+        need(frozen is not None, "FIXTURE_CONFIG")
+
+        def recheck():
+            need(reauthorize() is None, "AUTHORIZATION_CHANGED")
+            need(self._config(intent) == frozen, "FIXTURE_CONFIG")
+
         self.slots.select_installed(checkpoint["active"]["digest"]["value"],
-                                    intent["artifact"]["digest"]["value"], reauthorize=reauthorize)
-        self._start(intent, checkpoint["generation"] + 1)
+                                    intent["artifact"]["digest"]["value"], reauthorize=recheck)
+        self._start(intent, checkpoint["generation"] + 1, frozen=frozen)
 
     def configure(self, intent, checkpoint, *, reauthorize):
         reauthorize()
@@ -296,12 +329,14 @@ class Fixture:
 
     def http_readback(self, intent):
         page=self.material[intent["artifact"]["digest"]["value"]]["page"].encode("utf-8")
+        cfg = self._config(intent)
         connection=HTTPConnection("127.0.0.1",self.loopback_port,timeout=2)
         try:
             connection.request("GET","/")
             reply=connection.getresponse()
             raw=reply.read(24577)
-            matched=(reply.status==200 and reply.getheader("Content-Length")==str(len(page)) and raw==page)
+            matched=(reply.status==200 and reply.getheader("Content-Length")==str(len(page)) and raw==page
+                     and cfg is not None and reply.getheader("Cache-Control") == f"max-age={cfg['maxAgeSeconds']}")
             return dict(status=reply.status,bodySha256=hashlib.sha256(raw).hexdigest(),matched=matched)
         finally:
             connection.close()

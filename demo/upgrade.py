@@ -93,16 +93,17 @@ def change(operator, event, settings, value, adapter):
     return intent, adapter
 
 
-def snapshot(operator, folder):
+def snapshot(operator, folder, *, target=None):
     """Explicit opt-in export of synthetic evidence only. Never copy executable slots."""
     if folder is None:
         return
-    state = folder / operator.target["target"]
+    target = operator.target if target is None else target
+    state = folder / target["target"]
     state.mkdir(mode=0o700)
     path = state / "target.json"
     with path.open("xb") as file:
         os.fchmod(file.fileno(), 0o600)
-        file.write(canonical(operator.target).encode())
+        file.write(canonical(target).encode())
     database = state / "ledger.sqlite3"
     database.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(database)) as copy:
@@ -226,6 +227,36 @@ def exercise_no_eval(root, *, save_state=None):
     return dict(result, liveProcessesAtExit=0, evaluationReaderCalls=calls, evaluationModuleLoaded=False)
 
 
+def exercise_forward(home, *, save_state=None):
+    from demo.forward import ForwardFixture
+
+    need(not list(home.iterdir()), "FRESH_LOCAL_ROOT_REQUIRED")
+    if save_state is not None:
+        save_state.mkdir(mode=0o700)
+    with closing(ForwardFixture(home)) as op:
+        op.enroll()
+        baseline = op.ledger.checkpoint(op.target)["activation"]
+        upgrades = [op.upgrade(1), op.upgrade(2, lose_ack=True)]
+        active = op.ledger.checkpoint(op.target)["activation"]
+        # Ask the running reviewed worker to execute exactly one built-in synthetic scenario.
+        result = op.running({"exerciseProducts": True}, 45, limit=16384)
+        target = result.pop("target")
+        site = op.ledger.checkpoint(target)
+        original = op.ledger.original(op.target, upgrades[-1]["requestId"])
+        latest = op.receiver._actual(original["intent"])
+        need(active == latest and op.starts == 3 and site["accepted"] and site["generation"] == 5
+             and op.ledger.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 7
+             and not result["evaluationModuleLoaded"] and "protocol.acceptance_evidence" not in sys.modules,
+             "FORWARD_EXERCISE_UNCONFIRMED")
+        snapshot(op, save_state)
+        snapshot(op, save_state, target=target)
+    need(op.child is None and result["liveProcessesAtExit"] == 0, "FIXTURE_SHUTDOWN_UNCONFIRMED")
+    return dict(schema="delivery-local-forward@1", synthetic=True, productionQualification=False,
+                releaseEligible=False, executorId=op.target["target"], applicationId=target["target"],
+                baselineSha256=baseline["artifact"]["digest"]["value"], upgrades=upgrades, products=result,
+                executorStarts=op.starts, liveProcessesAtExit=0)
+
+
 def reference_view():
     methods = [reference, Delivery.receive, Delivery.collect, Delivery.confirm_no_handoff,
                Delivery.history, Delivery.status, notify, planned_target,
@@ -246,8 +277,9 @@ def main():
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     display.add_argument("--local-no-eval", action="store_true", help="fresh synthetic local static A/B/rollback, no Git queue or Eval")
+    display.add_argument("--local-forward", action="store_true", help="two local executor upgrades and fixed-worker product delivery")
     args = parser.parse_args()
-    if args.local_no_eval and args.policy is not None:
+    if (args.local_no_eval or args.local_forward) and args.policy is not None:
         parser.error("local no-Eval fixture does not load an external policy")
     if args.validate_policy is not None:
         if args.save_state is not None or args.policy is not None:
@@ -264,7 +296,10 @@ def main():
         return 0
     try:
         with tempfile.TemporaryDirectory() as folder:
-            if args.local_no_eval:
+            if args.local_forward:
+                summary = exercise_forward(Path(folder).resolve(), save_state=args.save_state)
+                view = None
+            elif args.local_no_eval:
                 summary = exercise_no_eval(Path(folder).resolve(),save_state=args.save_state)
                 view = None
             else:

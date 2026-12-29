@@ -45,14 +45,16 @@ def binding(intent, challenge):
     return {"requestId": request_id(intent), "intentSha256": digest(intent), "challenge": challenge}
 
 
-def assess(target, intent, proof, challenge, *, activation=None):
+def assess(target, intent, proof, challenge, *, activation=None, launch_origin=None):
     """Only the registered observer can supply proof. Discard its raw response."""
     expected = binding(intent, challenge)
     if intent["plan"]["schema"] == "delivery-plan@2":
         need(matches(SHA, activation), "ACTIVATION_OBSERVATION_UNBOUND")
         expected["activationSha256"] = activation
-    elif intent["plan"]["kind"] == "executor":
-        origin = expected["requestId"] if activation is None else activation
+    elif launch_origin is None:
+        launch_origin = activation  # v1 supplies the original request ID here.
+    if intent["plan"]["kind"] == "executor":
+        origin = expected["requestId"] if launch_origin is None else launch_origin
         need(type(proof) is dict and matches(SHA, origin) and proof.get("activationId") == origin,
              "RUNNING_ORIGIN_UNPROVEN")
         expected["activationId"] = origin
@@ -233,7 +235,7 @@ class Delivery:
                     if intent["operation"] == "rollback":
                         self._rollback_proof(intent, adapter, checkpoint)
                     self._predecessor(intent, checkpoint)
-                elif adapter.kind == "executor":
+                if adapter.kind == "executor":
                     checkpoint["activationId"] = self._activation(intent)
                 adapter.activate(intent, checkpoint, reauthorize=lambda: self._authorized(intent))
             result = self.ledger.lookup(rid)
@@ -333,6 +335,8 @@ class Delivery:
         return [json.loads(row[0]) for row in rows][::-1]
 
     def _activation(self, intent):
+        if contract.bound(self.target, intent):
+            return self.ledger.activation_origin(self.target, intent["generation"])
         saved = self.ledger.release_binding(self.target, intent["generation"])
         need(saved and saved["kind"] == "executor" and matches(SHA, saved["activation"]),
              "EXECUTOR_ORIGIN_REQUIRED")
@@ -347,8 +351,9 @@ class Delivery:
         challenge = secrets.token_hex(32)
         proof = adapter.inspect(intent, challenge)
         new = contract.bound(self.target, intent)
-        prior = digest(actual) if new else (self._activation(intent) if current and adapter.kind == "executor" else None)
-        checks = assess(self.target, intent, proof, challenge, activation=prior)
+        origin = self._activation(intent) if current and adapter.kind == "executor" else None
+        checks = assess(self.target, intent, proof, challenge, activation=digest(actual) if new else None,
+                        launch_origin=origin)
         evidence = dict(observedAt=int(self.clock()), receiptSha256=digest(proof),
                         checks=checks, matched=proof["matched"], terminal=proof["terminal"])
         score = proof["checks"].get("business")

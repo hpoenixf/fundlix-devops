@@ -21,6 +21,9 @@ python3 -I -B demo/upgrade.py --local-no-eval
 It runs a fresh synthetic static A/B/rollback with actual HTTP readback,
 one local ledger and no lingering workers. Use [cold install and original
 request readback](DELIVERY.md#cold-local-install-no-eval-no-github-account).
+For two receiver upgrades, lost-acknowledgement recovery and five application
+operations on the final worker, run [the forward exercise](DELIVERY.md#two-forward-upgrades-in-one-cold-installation)
+with `python3 -I -B demo/upgrade.py --local-forward`.
 This is a source candidate, not a published release or a production installer.
 
 ## Try the complete delivery flow

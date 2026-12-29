@@ -208,6 +208,38 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(self.claim(b,j,cost=correct)["disposition"],"first-claim")
         self.assertEqual(self.db.reservation(b,request_id(j))["reservedMicros"],6)
 
+    def test_wrong_executor_launch_stays_unknown_with_one_budget_reservation(self):
+        from demo.forward import ForwardFixture
+
+        with tempfile.TemporaryDirectory() as folder:
+            op = ForwardFixture(Path(folder).resolve())
+            try:
+                op.target["costScopeRef"] = "fixture-billing"
+                op.enroll()
+                baseline = op.ledger.checkpoint(op.target)
+                intent, adapter = op.candidate(1)
+                rid = request_id(intent)
+                calls = []
+
+                def admission(target, request, question):
+                    calls.append(request_id(request))
+                    return synthetic_admission(target, request, question, cost=self.cost(target, request))
+
+                op.receiver.admission_reader = admission
+                # Correct signed bytes and active slot, but a different launch request.
+                adapter.handoff = lambda _, slot, timeout: op.handoff("0"*64, slot, timeout)
+                self.assertEqual(op.receive(intent, adapter)["phase"], "installed")
+                self.assertEqual(op.receiver.collect(rid, adapter)["phase"], "observe-only")
+                op.reopen()
+                self.assertEqual(op.receive(intent, adapter)["disposition"], "readback-only")
+                self.assertEqual(op.receiver.collect(rid, adapter)["phase"], "observe-only")
+                self.assertEqual(op.ledger.checkpoint(op.target), baseline)
+                self.assertEqual(op.ledger.reservation(op.target, rid)["reservedMicros"], 10)
+                self.assertEqual((calls, op.starts), ([rid], 2))
+                self.assertFalse((op.home / "site").exists())
+            finally:
+                op.close()
+
     def test_phase_outbox_lost_ack_and_independent_reconciliation(self):
         a=self.target("one"); i=self.wanted(a,"first")
         self.claim(a,i)

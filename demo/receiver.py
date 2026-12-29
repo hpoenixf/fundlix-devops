@@ -57,7 +57,10 @@ class Operator:
         if self.ledger:
             self.ledger.close()
         self.ledger = Ledger(self.home / "ledger.sqlite3")
-        self.receiver = Delivery(self.ledger, self.target, self.allowed, clock=lambda: 150)
+        self.receiver = self.make_receiver()
+
+    def make_receiver(self):
+        return Delivery(self.ledger, self.target, self.allowed, clock=lambda: 150)
 
     def allowed(self, registration, intent, rid):
         return registration == self.target and request_id(intent) == rid and digest(intent) in self.grants
@@ -77,27 +80,29 @@ class Operator:
         self.ledger.close()
 
 
-def bundle(mark):
-    revision = mark * 40
+def bundle(mark, *, release=None, repository_id="forge:example"):
+    revision = mark * 40 if release is None else mark
     refs = dict(handlerRef="pull-" + mark, profileRef="fixture")
     files = {"receiver.py": (HERE / "executor-worker.py").read_text() + f"\n# component {mark}\n",
-             "rules.json": canonical(dict(handler=refs["handlerRef"]))}
+             "rules.json": canonical(dict(handler=refs["handlerRef"], **(release or {})))}
+    if release is not None:
+        files["products.py"] = (HERE / "forward_products.py").read_text()
     parts = {n: dict(revision=revision, sha256=sha(v.encode())) for n, v in files.items()}
     spec = dict(schema="executor@1", interface="pull@1", components=parts,
-                repositoryId="forge:example", revision=revision, bindingsSha256=digest(refs))
+                repositoryId=repository_id, revision=revision, bindingsSha256=digest(refs))
     files.update({"executor.json": canonical(spec), "bindings.json": canonical(refs)})
     return files, spec
 
 
 class ReceiverFixture(Operator):
     """Stable supervisor survives closing and reopening the claimant."""
-    def __init__(self, home):
-        super().__init__(home, target("fixture-receiver", ["health", "capability"]))
+    def __init__(self, home, *, registration=None, approved=None):
+        super().__init__(home, registration or target("fixture-receiver", ["health", "capability"]))
         self.root = home / "slots"
         self.root.mkdir(mode=0o700)
         self.starts = 0
         self.child = None
-        self.approved = {mark: bundle(mark) for mark in ("a", "b")}
+        self.approved = approved or {mark: bundle(mark) for mark in ("a", "b")}
         self.diagnostics = False
 
     def candidate(self, mark, event, generation=0, operation="deploy", settings=DEFAULT_POLICY):
@@ -111,23 +116,26 @@ class ReceiverFixture(Operator):
                            handoff=self.start, running=self.running, archive=data, review=spec)
         return intent, adapter
 
-    def start(self, rid, slot, timeout):
+    def start(self, rid, slot, timeout, *, boot=(), path=None):
         # Only execute our own audited fixture, never input from a queue.
         need(slot in {digest(files) for files, _ in self.approved.values()} and
              os.readlink(self.root / "current") == slot, "UNREVIEWED_EXECUTOR")
         self.stop(timeout)
-        self.child = subprocess.Popen([sys.executable, "-I", "-B", "receiver.py", rid], cwd=self.root / slot,
-                                      env={"LANG": "C.UTF-8"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env = {"LANG": "C.UTF-8"}
+        if path is not None:
+            env["PATH"] = path
+        self.child = subprocess.Popen([sys.executable, "-I", "-B", "receiver.py", rid, *boot], cwd=self.root / slot,
+                                      env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, bufsize=0)
         self.starts += 1
 
-    def running(self, question, timeout):
+    def running(self, question, timeout, *, limit=2048):
         packet = dict(question)
         if self.diagnostics:
             packet["diagnostics"] = True
         self.child.stdin.write(canonical(packet).encode() + b"\n")
         need(select.select([self.child.stdout], [], [], timeout)[0], "NO_RUNNING_EVIDENCE")
-        return json.loads(self.child.stdout.readline(2048))
+        return json.loads(self.child.stdout.readline(limit))
 
     def enroll(self):
         intent, adapter = self.candidate("a", 1)

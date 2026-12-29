@@ -38,7 +38,13 @@ class ActivationTests(unittest.TestCase):
         self.assertNotEqual(first["active"], second["active"])
         self.assertNotEqual(a["plan"]["version"], b["plan"]["version"])
         c = op.candidate(13, second, old=b, configure=True)
+        # Same page, but only the running configuration's Cache-Control can match.
+        before_http = op.http_readback(b)
+        self.assertTrue(before_http["matched"])
+        self.assertFalse(op.http_readback(c)["matched"])
         self.assertEqual(op.settle(c)["phase"], "accepted")
+        self.assertEqual(op.http_readback(c), before_http)
+        self.assertFalse(op.http_readback(b)["matched"])
         configured = op.checkpoint()
         self.assertEqual(second["active"], configured["active"])
         self.assertNotEqual(second["activation"]["configSha256"], configured["activation"]["configSha256"])
@@ -127,6 +133,72 @@ class ActivationTests(unittest.TestCase):
                 op.receiver.receive(reference(good), good, op)
         self.assertIsNone(op.db.lookup(request_id(good)))
         self.assertEqual((op.starts, op.installs), (1, 1))
+
+    def test_signed_artifact_cannot_mask_another_package_repository(self):
+        op = self.op
+        wanted = op.candidate(22, op.checkpoint())
+        asset = wanted["artifact"]
+        package = op.material.pop(asset["digest"]["value"])
+        meta = dict(json.loads(package["package.json"]), repositoryId="repo:other")
+        package["package.json"] = canonical(meta)
+        asset["digest"]["value"] = digest(package)
+        op.material[digest(package)] = package
+        wanted["plan"].update(reviewSha256=digest(meta), transportSha256=digest(["transport", package]))
+        self.assertEqual(asset["repositoryId"], op.target["repositoryId"])
+        with self.assertRaisesRegex(Block, "SOURCE_VERIFICATION_REQUIRED"):
+            op.launch(wanted)
+        self.assertIsNone(op.db.lookup(request_id(wanted)))
+        self.assertEqual((op.starts, op.installs), (1, 1))
+
+    def test_missing_or_changed_config_prevents_first_claim(self):
+        op = self.op
+        wanted = op.candidate(23, op.checkpoint())
+        pin = wanted["plan"]["configSha256"]
+        original = op.material_config.pop(pin)
+        for config in (None, dict(maxAgeSeconds=(original["maxAgeSeconds"] + 1) % 3600)):
+            with self.subTest(config=config):
+                if config is not None:
+                    op.material_config[pin] = config
+                self.assertFalse(op.verify(wanted))
+                with self.assertRaisesRegex(Block, "SOURCE_VERIFICATION_REQUIRED"):
+                    op.launch(wanted)
+                self.assertIsNone(op.db.lookup(request_id(wanted)))
+        self.assertEqual((op.starts, op.installs), (1, 1))
+
+    def test_config_lost_during_idle_check_keeps_old_selection_and_process(self):
+        op = self.op
+        before, child = op.checkpoint(), op.child
+        wanted = op.candidate(24, before)
+        pin = wanted["plan"]["configSha256"]
+
+        def lose_config():
+            op.material_config.pop(pin, None)
+
+        with patch.object(op.slots, "verify_idle", side_effect=lose_config), \
+             patch.object(op.slots, "_select", wraps=op.slots._select) as select:
+            result = op.launch(wanted)
+        select.assert_not_called()
+        self.assertEqual((result["phase"], result["unresolvedStep"]), ("observe-only", "switch"))
+        self.assertEqual(op.receiver.receive(reference(wanted), wanted, op)["disposition"], "readback-only")
+        self.assertEqual(op.slots.current(), before["active"]["digest"]["value"])
+        self.assertIs(op.child, child)
+        self.assertIsNone(child.poll())
+        self.assertEqual(op.receiver._actual(wanted), before["activation"])
+
+    def test_config_lost_before_same_package_configure_keeps_old_process(self):
+        op = self.op
+        before, child = op.checkpoint(), op.child
+        wanted = op.candidate(25, before, old=op.baseline, configure=True)
+
+        def lose_config():
+            del op.material_config[wanted["plan"]["configSha256"]]
+
+        with self.assertRaisesRegex(Block, "FIXTURE_CONFIG"):
+            op.configure(wanted, before, reauthorize=lose_config)
+        self.assertIs(op.child, child)
+        self.assertIsNone(child.poll())
+        self.assertTrue(op.http_readback(op.baseline)["matched"])
+        self.assertEqual(op.receiver._actual(wanted), before["activation"])
 
     def test_technical_pass_cannot_replace_actual_activation(self):
         op = self.op
