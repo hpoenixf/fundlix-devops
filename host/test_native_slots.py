@@ -165,6 +165,11 @@ class ImmutableSlotTests(unittest.TestCase):
             folder.chmod(0o700)
         for mode in (0o600, 0o420, 0o402, 0o444, 0o500, 0o4400):
             self.code.chmod(mode)
+            # Some filesystems silently strip setuid on non-executable files.
+            # Exercise a real special bit there, leaving the Linux check intact.
+            if mode == 0o4400 and stat.S_IMODE(self.code.stat().st_mode) == 0o400:
+                self.code.chmod(0o1400)
+                self.assertEqual(stat.S_IMODE(self.code.stat().st_mode), 0o1400)
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'UNTRUSTED_SLOT_FILE'):
                 self.slots.install(self.files, self.digest)
         self.code.chmod(0o400)
