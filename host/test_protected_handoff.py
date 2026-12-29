@@ -15,7 +15,7 @@ from host.native_slots import NativeSlots
 from host.protected_handoff import continue_handoff, read_handoff, signing_scope
 from host.receiver_queue import fetch_request
 from host.test_github_registration import ControlCheckout
-from protocol.deploy_protocol import Block, Ledger, canonical, digest, need, shape
+from protocol.deploy_protocol import Block, Ledger, canonical, digest, manifest, need, shape
 
 
 class ProtectedHandoff(ControlCheckout):
@@ -113,6 +113,42 @@ class ProtectedHandoff(ControlCheckout):
         packet = json.loads((self.home / "request.json").read_bytes())
         self.assertEqual(packet, self.packet)
         return packet
+
+    def independent_operation(self, operation):
+        self.target["operations"].extend(["evaluate", "publish-release"])
+        intent = self.registration["intent"]
+        intent.update(operation=operation, generation=0, manifestDigest=manifest(self.target))
+        intent["plan"].update(expectedActivationSha256=None, requirements={})
+        if operation == "evaluate":
+            intent["plan"]["policy"]["evaluation"] = dict(mode="required", location="external",
+                providerRef="fixture-eval", planSha256=digest("reviewed plan"), expectedTotal=3)
+        self.packet = reference(intent)
+        packet = self.register()
+        # The old deploy preflight is authentic but belongs to a different operation.
+        with self.assertRaisesRegex(Block, "HANDOFF_PREFLIGHT_UNPROVEN"):
+            self.advance(packet)
+        self.sign.assert_not_called()
+        self.proof.update(reference=packet, manifestDigest=intent["manifestDigest"], generation=0, activationSha256=None)
+        self.attest()
+        self.assertEqual(self.advance(packet), "signed")
+        self.issuer.key.clear()
+        self.assertEqual(read_handoff(packet, target=self.target, read_status=self.read_status), "signed")
+        other = dict(intent, operation="publish-release" if operation == "evaluate" else "evaluate")
+        receipt = self.home / self.rid
+        row = json.loads(receipt.read_bytes())
+        self.assertFalse(SyntheticAuthority.verify_intent(self.target, other, row["signature"], self.public_key))
+        with self.assertRaisesRegex(Block, "HANDOFF_BINDING_CHANGED"):
+            self.advance(dict(packet, intentSha256=digest(other)))
+        receipt.write_text(canonical(dict(row, signature=self.signature)))
+        with self.assertRaisesRegex(Block, "VERIFIED_AUTHORIZATION_REQUIRED"):
+            self.advance(packet)
+        self.sign.assert_called_once_with(intent)
+
+    def test_independent_evaluation_handoff(self):
+        self.independent_operation("evaluate")
+
+    def test_independent_publication_handoff_without_eval(self):
+        self.independent_operation("publish-release")
 
     def test_registration_first_missing_event_then_late_duplicate(self):
         packet = self.register()

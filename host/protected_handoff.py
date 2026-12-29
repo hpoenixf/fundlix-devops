@@ -16,7 +16,8 @@ def _bind(target, packet, intent):
     need(reference(intent) == packet and intent["target"] == target["target"]
          and intent["manifestDigest"] == manifest(target) and contract.bound(target, intent)
          and intent["artifact"]["repositoryId"] == target["repositoryId"]
-         and matches(SHA, intent["plan"]["expectedActivationSha256"]), "HANDOFF_BINDING_CHANGED")
+         and (intent["operation"] in contract.PRODUCT_OPERATIONS
+              or matches(SHA, intent["plan"]["expectedActivationSha256"])), "HANDOFF_BINDING_CHANGED")
 
 
 def signing_scope(target, packet, registration, preflight, now):

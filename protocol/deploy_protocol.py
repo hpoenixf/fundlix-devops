@@ -126,18 +126,23 @@ def policy(value):
     return digest(value)
 
 
-def validate_request(request, *, planned=False):
+def validate_request(request, *, planned=False, product=False):
+    independent = False
     if planned and type(request) is dict and "plan" in request:
         plan = request["plan"]
         new = type(plan) is dict and plan.get("schema") == "delivery-plan@2"
-        need(shape(plan, {"schema", "kind", "reviewSha256", "transportSha256", "policy"} | (contract().PLAN_FIELDS if new else set()))
+        independent = new and product and request.get("operation") in contract().PRODUCT_OPERATIONS
+        extra = {"requirements"} if independent else set()
+        need(shape(plan, {"schema", "kind", "reviewSha256", "transportSha256", "policy"} | extra | (contract().PLAN_FIELDS if new else set()))
              and plan["schema"] in ("delivery-plan@1", "delivery-plan@2") and plan["kind"] in ("application", "executor", *CHANGES)
              and matches(SHA, plan["reviewSha256"]) and matches(SHA, plan["transportSha256"]), "PLAN_INVALID")
         policy(plan["policy"])
         need((plan["policy"]["schema"] == "delivery-policy@2") == new, "PROTOCOL_VERSION_MISMATCH")
         if new:
             contract().plan_v2(plan)
-        operations = ("deploy", "rollback", "configure", "restart") if new else (("apply",) if plan["kind"] in CHANGES else ("deploy", "rollback"))
+            operations = contract().PRODUCT_OPERATIONS if independent else contract().HOST_OPERATIONS
+        else:
+            operations = ("apply",) if plan["kind"] in CHANGES else ("deploy", "rollback")
         keys = REQUEST | {"plan"}
     else:
         operations = ("deploy", "rollback")
@@ -148,6 +153,8 @@ def validate_request(request, *, planned=False):
     need(all(type(request[k]) is int and request[k] >= 0 for k in ("generation", "issuedAt", "expiresAt"))
          and 0 < request["expiresAt"] - request["issuedAt"] <= 900, "INTENT_INVALID")
     artifact(request["artifact"])
+    if independent:
+        contract().product_plan(request)
 
 
 def release_source(intent):
@@ -229,7 +236,9 @@ class Ledger:
             self.db.execute("INSERT INTO targets VALUES (?,?,0,?,1,NULL,0)", (target["target"], target_hash, canonical(active)))
             if baseline is not None:
                 validate_request(baseline, planned=True)
-                self._check_ci_origin(digest(["native-origin@1", baseline["origin"]]), None)
+                origin = digest(["native-origin@1", baseline["origin"]])
+                self._check_ci_origin(origin, None)
+                need(not self.lookup(origin), "ENROLLMENT_ORIGIN_USED")
                 need("plan" in baseline and baseline["operation"] == "deploy" and baseline["generation"] == 0
                      and baseline["manifestDigest"] == target_hash and baseline["target"] == target["target"]
                      and baseline["artifact"] == active, "BASELINE_BINDING_MISMATCH")
@@ -441,6 +450,7 @@ class Ledger:
             original = self.db.execute("SELECT * FROM requests WHERE id=?", (receipt["requestId"],)).fetchone()
             need(original and original["target"] == target["target"], "ORIGINAL_REQUEST_REQUIRED")
             intent = json.loads(original["intent"])
+            need(not new or intent["operation"] in contract().HOST_OPERATIONS, "HOST_OPERATION_REQUIRED")
             need(intent["artifact"] == receipt["artifact"] and intent["manifestDigest"] == target_hash,
                  "RECEIPT_IDENTITY_CHANGED")
             need(receipt_check(target, receipt, intent) is True, "TRUSTED_OBSERVATION_REQUIRED")

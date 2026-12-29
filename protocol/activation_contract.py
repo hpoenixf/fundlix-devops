@@ -9,6 +9,8 @@ if __package__:
 else:
     from deploy_protocol import KEY, REV, SHA, artifact, canonical, digest, matches, need, shape, manifest
 
+PRODUCT_OPERATIONS = ("evaluate", "publish-release")
+HOST_OPERATIONS = ("deploy", "rollback", "configure", "restart")
 TARGET_FIELDS = {"kind", "resourceRefs", "providerRefs", "authorityKeySha256", "operations", "capacityRef", "costScopeRef"}
 PLAN_FIELDS = {"version", "tree", "releaseProofSha256", "configSha256",
                "migrationSha256", "rollbackSha256", "expectedActivationSha256"}
@@ -20,6 +22,7 @@ AUTHORITY_FIELDS = {"schema", "authorityRef", "intentSha256", "statementSha256",
 
 
 def target_v2(target):
+    allowed = HOST_OPERATIONS + (PRODUCT_OPERATIONS if target["kind"] == "application" else ())
     need(target["kind"] in ("application", "executor") and matches(SHA, target["authorityKeySha256"])
          and matches(KEY, target["capacityRef"])
          and (target["costScopeRef"] is None or matches(KEY,target["costScopeRef"]))
@@ -29,8 +32,8 @@ def target_v2(target):
          and type(target["providerRefs"]) is list and len(target["providerRefs"]) <= 16
          and all(matches(KEY, x) for x in target["providerRefs"])
          and len(set(target["providerRefs"])) == len(target["providerRefs"])
-         and type(target["operations"]) is list and 0 < len(target["operations"]) <= 4
-         and all(type(x) is str and x in ("deploy", "rollback", "configure", "restart") for x in target["operations"])
+         and type(target["operations"]) is list and 0 < len(target["operations"]) <= len(allowed)
+         and all(type(x) is str and x in allowed for x in target["operations"])
          and len(set(target["operations"])) == len(target["operations"])
          and ("rollback" in target["operations"]) == target["rollback"]
          and not set(target["acceptanceChecks"]) & {"business", "evaluation", "diagnostics"},
@@ -56,6 +59,22 @@ def plan_v2(plan):
                    {"version", "tree", "expectedActivationSha256"})
          and (plan["expectedActivationSha256"] is None or matches(SHA, plan["expectedActivationSha256"])),
          "PLAN_V2_INVALID")
+
+
+def product_plan(intent):
+    """Only a signed, independently selected operation can use the non-host path."""
+    plan = intent["plan"]
+    required, evaluation = plan["requirements"], plan["policy"]["evaluation"]
+    need(plan["kind"] == "application" and intent["generation"] == 0
+         and plan["expectedActivationSha256"] is None and type(required) is dict
+         and set(required) <= {"deploy", "evaluate"}
+         and all(shape(v, {"requestId", "sha256"}) and all(matches(SHA, x) for x in v.values())
+                 for v in required.values()), "PRODUCT_PLAN_INVALID")
+    if intent["operation"] == "evaluate":
+        need(not required and evaluation["mode"] != "off" and evaluation["location"] != "none",
+             "EVALUATION_DISABLED")
+    else:
+        need(("evaluate" in required) == (evaluation["mode"] == "required"), "EVALUATION_POLICY_MISMATCH")
 
 
 def bound(target, intent):
