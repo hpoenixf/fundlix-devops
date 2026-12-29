@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -136,3 +137,60 @@ class NativeSlotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'SLOT_CORRUPT'):
             self.slots.switch('rollback', expected_current=self.b, previous=self.a)
         self.assertEqual(self.slots.current(), self.b)
+
+
+class ImmutableSlotTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.files = {'worker.py': 'value = 1\n'}
+        self.digest = pin(self.files)
+        self.slots = NativeSlots(self.root, tuple(self.files), lambda _: None, lambda: None, immutable=True)
+        self.slots.install(self.files, self.digest)
+        self.slot = self.root / self.digest
+        self.code = self.slot / 'worker.py'
+        (self.root / 'current').symlink_to(self.digest)
+
+    def test_read_only_files_and_private_directories_rechecked(self):
+        self.assertEqual(self.slots.current(), self.digest)
+        self.assertEqual(stat.S_IMODE(self.code.stat().st_mode), 0o400)
+        self.assertEqual(stat.S_IMODE(self.slot.stat().st_mode), 0o700)
+        with self.assertRaises(PermissionError):
+            self.code.write_text('changed')
+        for folder in (self.root, self.slot):
+            folder.chmod(0o750)
+            with self.assertRaisesRegex(ValueError, 'UNTRUSTED_DIRECTORY'):
+                self.slots.current()
+            folder.chmod(0o700)
+        for mode in (0o600, 0o420, 0o402, 0o444, 0o500, 0o4400):
+            self.code.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'UNTRUSTED_SLOT_FILE'):
+                self.slots.install(self.files, self.digest)
+        self.code.chmod(0o400)
+        self.assertEqual(self.slots.current(), self.digest)
+
+    def test_links_or_nonregular_files_cannot_stand_in_for_reviewed_bytes(self):
+        alias = self.root / 'alias'
+        alias.hardlink_to(self.code)
+        with self.assertRaisesRegex(ValueError, 'UNTRUSTED_SLOT_FILE'):
+            self.slots.current()
+        self.code.unlink()
+        self.code.symlink_to(alias)
+        with self.assertRaisesRegex(ValueError, 'UNTRUSTED_SLOT_FILE'):
+            self.slots.current()
+        self.code.unlink()
+        os.mkfifo(self.code, 0o400)
+        with self.assertRaisesRegex(ValueError, 'UNTRUSTED_SLOT_FILE'):
+            self.slots.current()
+
+    def test_modified_inactive_slot_cannot_be_selected(self):
+        replacement = {'worker.py': 'value = 2\n'}
+        after = self.slots.install(replacement, pin(replacement))
+        path = self.root / after / 'worker.py'
+        path.chmod(0o600)
+        path.write_text('changed')
+        path.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, 'SLOT_CORRUPT'):
+            self.slots.select_installed(self.digest, after, reauthorize=lambda: None)
+        self.assertEqual(self.slots.current(), self.digest)

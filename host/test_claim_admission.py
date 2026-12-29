@@ -240,6 +240,47 @@ class ClaimTests(unittest.TestCase):
             finally:
                 op.close()
 
+    def test_paid_supervisor_lost_startup_ack_holds_original_reservation(self):
+        from contextlib import closing
+        from demo.capsule import CapsuleFixture
+
+        with tempfile.TemporaryDirectory() as folder, closing(CapsuleFixture(Path(folder).resolve())) as op:
+            op.target["costScopeRef"] = "fixture-billing"
+            op.enroll()
+            baseline = op.ledger.checkpoint(op.target)
+            capsule = op.build(1)
+            packet = op.approve(capsule)
+            rid = packet["requestId"]
+            admission = Mock(side_effect=lambda t, i, q: synthetic_admission(t, i, q, cost=self.cost(t, i)))
+            op.receiver.admission_reader = admission
+            self.assertEqual(op.selector.submit(packet)["phase"], "installed")
+            self.assertEqual(op.selector._loaded.origin, rid)
+            self.assertEqual(op.selector.slots.current(), capsule.slot)
+
+            # Losing the live confirmation leaves selected bytes, not proof of a successful startup.
+            op.reopen()
+            op.receiver.admission_reader = admission
+            with patch.object(op.selector, "_load", wraps=op.selector._load) as boot:
+                self.assertEqual(op.selector.collect(rid)["phase"], "observe-only")
+                with self.assertRaisesRegex(Block, "SUPERVISOR_ON_HOLD"):
+                    op.measure()
+                changes = op.ledger.db.total_changes
+                self.assertEqual(op.selector.submit(packet)["disposition"], "readback-only")
+                self.assertEqual(op.ledger.db.total_changes, changes)
+                boot.assert_not_called()
+            status = op.receiver.status(rid)
+            self.assertEqual(status["phase"], "observe-only")
+            self.assertEqual(status["measuredStages"]["execution"]["calls"], 1)
+            self.assertEqual(status["costReservation"]["reservedMicros"], 10)
+            self.assertEqual(status["costReservation"]["state"], "unsettled")
+            self.assertEqual([e["event"]["phase"] for e in status["phaseOutbox"]],
+                             ["claimed", "installed", "observe-only"])
+            self.assertEqual(op.ledger.checkpoint(op.target), baseline)
+            self.assertIsNone(op.selector._loaded)
+            admission.assert_called_once()
+            self.assertEqual(len(op.fetches), 2)
+            self.assertFalse((op.home / "site").exists())
+
     def test_phase_outbox_lost_ack_and_independent_reconciliation(self):
         a=self.target("one"); i=self.wanted(a,"first")
         self.claim(a,i)

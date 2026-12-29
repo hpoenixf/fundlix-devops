@@ -19,8 +19,10 @@ construct `Executor(..., release=reviewed_release)` from the installed resolver.
 The five fields are `version`, `tree`, `configSha256` (the reviewed bindings digest),
 `migrationSha256` and `releaseProofSha256`. Supply the original component review
 and transport separately. A request cannot supply its own trusted pins.
-Omitting `release` keeps the v1 adapter. The v1 enrollment helper and
-`confirm_no_handoff` remain v1 only.
+Omitting `release` keeps the v1 adapter. Keep the v1 enrollment helper separate. For a v2 pre-handoff refusal,
+`confirm_no_handoff` requires an installed original, an independently
+reread predecessor activation and its exact digest in the closure proof.
+See [signed supervisor recovery](../DELIVERY.md#signed-supervisor-capsules).
 
 The protected running probe echoes the challenge, request ID and intent digest.
 It also reports `runningSlot`, `activationId` (the request that actually launched
