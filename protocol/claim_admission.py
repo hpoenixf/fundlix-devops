@@ -177,8 +177,9 @@ def _sum_open(rows):
     return total
 
 
-def reserve(db, target, intent, rid, cost, now):
-    need(db.in_transaction, "ADMISSION_TRANSACTION_REQUIRED")
+def _budget_snapshot(db, target, intent, cost, now):
+    """Check one billing snapshot against both policy revisions and all open commitments."""
+    need(uint(now), "BUDGET_POLICY_UNKNOWN")
     p, b = validate_paid(target, intent, cost, now)
     account, release = _policy_rows(db,p,b)
     scope, period, release_id, bucket = p["scope"],p["period"],p["release"],target["environment"]
@@ -199,17 +200,60 @@ def reserve(db, target, intent, rid, cost, now):
     release_open = _sum_open(x for x in pending if x["release_id"] == release_id)
     bucket_open = _sum_open(x for x in pending if x["release_id"] == release_id and x["bucket"] == bucket)
     actual = b["releaseSettledGross"]
-    headroom = min(b["providerHeadroom"] - account_open,
-                   p["accountCap"] - b["accountSettledGross"] - account_open,
-                   p["releaseCap"] - sum(actual.values()) - release_open,
-                   p["bucketCaps"][bucket] - actual[bucket] - bucket_open)
-    need(cost["worstMicros"] <= headroom, "BUDGET_EXHAUSTED")
+    balances = dict(providerRemainingMicros=b["providerHeadroom"] - account_open,
+                    accountRemainingMicros=p["accountCap"] - b["accountSettledGross"] - account_open,
+                    releaseRemainingMicros=p["releaseCap"] - sum(actual.values()) - release_open,
+                    bucketRemainingMicros=p["bucketCaps"][bucket] - actual[bucket] - bucket_open)
+    remaining = min(balances.values())
+    view = dict(scope=scope, period=period, release=release_id, bucket=bucket, currency=p["currency"],
+                revision=p["revision"], accountReservedMicros=account_open, releaseReservedMicros=release_open,
+                bucketReservedMicros=bucket_open, remainingMicros=remaining, worstMicros=cost["worstMicros"],
+                eligible=cost["worstMicros"] <= remaining, authorizesMutation=False, **balances)
+    return view, account, release, b
+
+
+def preview_budget(db, target, intent, cost, now):
+    """Read a consistent paid-cost projection. The real claim always recomputes it."""
+    own_snapshot = not db.in_transaction
+    if own_snapshot:
+        db.execute("BEGIN")
+    try:
+        return _budget_snapshot(db, target, intent, cost, now)[0]
+    finally:
+        if own_snapshot:
+            db.rollback()
+
+
+def _save_budget(db, account, release, billing):
     db.execute("INSERT OR REPLACE INTO cost_account VALUES (?,?,?,?,?)",
-               (scope,period,canonical(account),b["at"],b["accountSettledGross"]))
+               (account["scope"], account["period"], canonical(account), billing["at"], billing["accountSettledGross"]))
     db.execute("INSERT OR REPLACE INTO cost_release VALUES (?,?,?,?,?)",
-               (scope,release_id,canonical(release),b["at"],canonical(actual)))
+               (release["scope"], release["release"], canonical(release), billing["at"],
+                canonical(billing["releaseSettledGross"])))
+
+
+def register_budget(db, target, intent, cost, now, *, authorize):
+    """Record an approved revision in its own Ledger.write(), even when it reduces headroom below zero.
+
+    The installed verifier checks the exact projection against prior independent
+    approval locally. This never claims work, reserves money or edits the intent.
+    """
+    need(db.in_transaction, "ADMISSION_TRANSACTION_REQUIRED")
+    snapshot = canonical([target, intent, cost])
+    need(callable(authorize) and authorize(*json.loads(snapshot)) is True, "BUDGET_APPROVAL_REQUIRED")
+    view, account, release, billing = _budget_snapshot(db, *json.loads(snapshot), now)
+    _save_budget(db, account, release, billing)
+    return view
+
+
+def reserve(db, target, intent, rid, cost, now):
+    need(db.in_transaction, "ADMISSION_TRANSACTION_REQUIRED")
+    view, account, release, billing = _budget_snapshot(db, target, intent, cost, now)
+    need(view["eligible"], "BUDGET_EXHAUSTED")
+    _save_budget(db, account, release, billing)
     db.execute("""INSERT INTO cost_reservations (request,scope,period,release_id,bucket,currency,reserved)
-                VALUES (?,?,?,?,?,?,?)""",(rid,scope,period,release_id,bucket,p["currency"],cost["worstMicros"]))
+                VALUES (?,?,?,?,?,?,?)""", (rid, view["scope"], view["period"], view["release"], view["bucket"],
+                                            view["currency"], view["worstMicros"]))
 
 
 def first_claim(db, target, intent, rid, admission, now):

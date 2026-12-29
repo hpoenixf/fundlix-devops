@@ -174,3 +174,104 @@ reopens, a forced pre-commit transaction failure, exact readback of lost
 acknowledgements, retained unknown cross-period reservations, and explicit
 final billing fixtures. No commercial rate, actual bill, service address,
 credential, or private deployment metadata is included.
+
+## Preflight and phase budgets
+
+Use [claim_admission.py](claim_admission.py) with the original v2 ledger.
+Only the protected owner supplies the reviewed limits and an independently
+reconciled synthetic usage snapshot. A request cannot choose its reader,
+billing scope, currency, SKU rates, clock or period. Keep the signed
+effect ceiling fixed. Never infer a free job from an absent bill.
+
+1. Allocate one nonoverlapping account period per billing month, with
+   inclusive start and exclusive end from the provider calendar. Set
+   `accountCap`, `releaseCap`, `bucketCaps`, currency, revision and
+   `billingMaxAge` in the independent budget policy. Reserve the environment
+   key for deployment. For each paid external phase, allocate a distinct
+   `phase_bucket(environment, phase)` for `ci`, `evaluate` or `publish`.
+   Reject collisions during enrollment. The existing release total covers
+   the sum of **all** buckets. Do not count a job in multiple buckets.
+2. On **every** approved policy change, including a cut below current
+   commitments, call `register_budget` in its own transaction before
+   admitting more work. The installed verifier authenticates the exact
+   policy and billing snapshot from independently obtained local material.
+   If registration fails, stop new work until the current policy is
+   independently confirmed. A denied claim rolls back all its writes and
+   cannot persist a lower limit by itself. Registering a limit neither
+   changes the signed request nor authorizes execution.
+3. Read `preview_budget` with that same paid projection. The view gives
+   remaining account, provider, release and bucket micros after unsettled
+   reservations. A negative balance shows exposure above the revised cap.
+   A false `eligible` stops new work. Unknown billing, expired evidence or
+   a stale revision raises `Block`. Another writer may consume available
+   budget before admission. The write transaction checks again.
+4. Run deterministic local checks first. The original host effect still
+   reserves in `Ledger.claim`. For an independently approved paid phase use
+   [phase_budget.py](phase_budget.py) with the same ledger. The installed
+   `read_approved(question)` must independently authorize that phase and
+   verify preflight, candidate, frozen batch and job identity before returning
+   the exact binding and fresh cost. It must check every required prior
+   outcome. Retain the reservation ID as the provider idempotency key.
+   Only the first reservation budgets a new attempt. No function here
+   launches a workflow, runs Eval or grants release eligibility.
+5. On a timeout or lost reply, use `phase_status` and a bounded read of
+   that original job. For a collection failure, resume only collection.
+   Missing evidence leaves the reservation in place across restarts and
+   billing periods. Reusing a changed request or issuing another approval
+   for an already reserved effect cannot create a second reservation.
+   A prior CI reservation also pins the intent for a later host claim under
+   the same origin. A competing unresolved deployment blocks new paid phases.
+   A missing provider idempotency key or status reader precludes integration.
+6. Use `compare_charge` with independently recorded workflow, run, attempt,
+   scope, SKU, currency and time range. Estimate each job by rounding up
+   started minutes at an explicitly supplied rate. Missing rates give
+   unknown estimates. Missing invoices give unknown gross and net charges.
+   Keep gross exposure for admission even when discounts reduce net.
+   `settle_phase` requires the installed verifier to confirm the terminal
+   outcome **and** the exact final invoice for this reservation. Retain the
+   original invoice independently. Repeat settlement must match the first.
+   Host effects retain their existing `Ledger.settle_reservation` path.
+
+```python
+from protocol.claim_admission import preview_budget, register_budget
+from protocol.phase_budget import phase_bucket, phase_status, reserve_phase
+
+# At policy enrollment or revision, with a verified local projection.
+with ledger.write():
+    register_budget(ledger.db, target, intent, cost, clock(), authorize=verify_policy)
+ci_scope = dict(costScopeRef=target["costScopeRef"],
+                environment=phase_bucket(target["environment"], "ci"))
+view = preview_budget(ledger.db, ci_scope, intent, ci_cost, clock())
+# For an external CI budget, read_approved resolves a fresh phase projection.
+if view["eligible"]:
+    reservation = reserve_phase(ledger, target, intent, "ci",
+                                clock=clock, read_approved=read_approved)
+original = phase_status(ledger, target, intent, "ci")
+```
+
+For a phase preview pass the cost scope and the phase bucket as the projection's
+`environment`. Keep the enrolled target unchanged for actual work. When previewing
+deployment use the original target. Protect the staging and production boundaries
+independently. The examples do not install a live provider or change any workflow.
+
+### Offline comparison
+
+```sh
+python3 -B -m unittest -v host.test_phase_budget host.test_budget_preview host.test_claim_admission
+```
+
+One loopback deployment uses an unchanged candidate and frozen batch. At the
+first limit of 7 fictional micros, CI gross 4 and deployment hold 3 exhaust
+the account. An independently approved revision raises the limit to 13.
+The same evaluation reserves 4 once. Three bounded collection retries issue
+no further job. The last 2 are a hypothetical publication hold only.
+The next UTC month resets account spend and retains 9 in open reservations.
+The release has no remaining headroom. No product was published.
+
+The test counts three synthetic external job reservations, one deployment
+and three local reads. The comparison baseline adds three hypothetical
+one-second hosted reads. For identical 61, 60 and 5 second jobs at 2
+fictional micros per started minute, the estimates are 14 for six jobs
+and 8 for three. Only the CI fixture supplies an invoice (4 gross, 3 net).
+These are test inputs. Actual hosted job duration, provider charges and
+savings remain unknown.

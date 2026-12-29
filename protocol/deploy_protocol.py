@@ -229,6 +229,7 @@ class Ledger:
             self.db.execute("INSERT INTO targets VALUES (?,?,0,?,1,NULL,0)", (target["target"], target_hash, canonical(active)))
             if baseline is not None:
                 validate_request(baseline, planned=True)
+                self._check_ci_origin(digest(["native-origin@1", baseline["origin"]]), None)
                 need("plan" in baseline and baseline["operation"] == "deploy" and baseline["generation"] == 0
                      and baseline["manifestDigest"] == target_hash and baseline["target"] == target["target"]
                      and baseline["artifact"] == active, "BASELINE_BINDING_MISMATCH")
@@ -254,6 +255,16 @@ class Ledger:
             need(self.lookup(activation) is None and not self._is_activation(activation), "ENROLLMENT_ORIGIN_USED")
         self.db.execute("INSERT INTO release_bindings VALUES (?,?,?,?,?)",
                         (intent["target"], generation, intent["plan"]["kind"], activation, release_source(intent)))
+
+    def _check_ci_origin(self, rid, intent):
+        # A paid preflight may precede the host claim. Keep that origin
+        # bound across mixed-version targets and enrollment, under one lock.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='effect_claims'").fetchone():
+            key = digest(["delivery-phase-cost@1", rid, "ci"])
+            prior = self.db.execute("SELECT admission FROM effect_claims WHERE request=?", (key,)).fetchone()
+            if prior:
+                need(intent is not None and json.loads(prior[0])["binding"]["intentSha256"] == digest(intent),
+                     "ORIGINAL_INTENT_CHANGED")
 
     def _is_activation(self, rid):
         return self.db.execute("SELECT 1 FROM release_bindings WHERE activation=?", (rid,)).fetchone() is not None
@@ -369,6 +380,7 @@ class Ledger:
                 if new:
                     need(canonical(self.authorization(request_id)) == verification, "AUTHORIZATION_EVIDENCE_CHANGED")
                 return {**self.lookup(request_id), "disposition": "readback-only"}
+            self._check_ci_origin(request_id, request)
             # Waiting for BEGIN IMMEDIATE can outlive an otherwise fresh proof.
             # Sample only after taking the claim lock; replays need no admission clock.
             if new and admission_clock is not None:
