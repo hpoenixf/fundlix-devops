@@ -16,11 +16,17 @@ public Verify workflow remains offline. In the trusted release checkout,
 substitute the independently reviewed full source commit:
 
 ```sh
-reviewed='<full-reviewed-commit-sha>'
-test "$(git rev-parse "$reviewed^{commit}")" = "$reviewed"
-git rev-parse "$reviewed^{tree}"
-git archive --format=tar.gz --prefix=fundlix-devops/ "$reviewed" > "fundlix-devops-$reviewed.tar.gz"
-sha256sum "fundlix-devops-$reviewed.tar.gz" # On macOS: shasum -a 256
+(
+  set -eu
+  reviewed='<full-reviewed-commit-sha>'
+  test "$(git rev-parse "$reviewed^{commit}")" = "$reviewed"
+  git rev-parse "$reviewed^{tree}"
+  archive="fundlix-devops-$reviewed.tar.gz"
+  git archive --format=tar.gz --prefix=fundlix-devops/ "$reviewed" > "$archive"
+  python3 -I -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(hashlib.file_digest(f, "sha256").hexdigest(), sys.argv[1])' "$archive"
+)
 ```
 
 Record the exact revision, tree, archive size and SHA-256 in the independently
@@ -36,16 +42,29 @@ release record** (not arbitrary self-described download metadata), and
 checks it before extracting into a new private directory:
 
 ```sh
-work=$(mktemp -d)
-curl --fail --location --proto '=https' "$APPROVED_RELEASE_URL" -o "$work/devops.tar.gz"
-printf '%s  %s\n' "$EXPECTED_SHA256" "$work/devops.tar.gz" | sha256sum -c -
-tar -xzf "$work/devops.tar.gz" -C "$work"
-cd "$work/fundlix-devops"
-python3 -I -B demo/upgrade.py --local-no-eval
+(
+  set -eu
+  : "${APPROVED_RELEASE_URL:?set the approved HTTPS archive URL}"
+  : "${EXPECTED_SHA256:?set the SHA-256 from the trusted release record}"
+  work=$(mktemp -d)
+  curl --fail --location --proto '=https' "$APPROVED_RELEASE_URL" -o "$work/devops.tar.gz"
+  python3 -I - "$work/devops.tar.gz" "$EXPECTED_SHA256" <<'PYTHON'
+import hashlib, sys
+with open(sys.argv[1], "rb") as archive:
+    actual = hashlib.file_digest(archive, "sha256").hexdigest()
+if actual != sys.argv[2].lower():
+    sys.exit("Release checksum mismatch; stopping before extraction")
+PYTHON
+  tar -xzf "$work/devops.tar.gz" -C "$work"
+  cd "$work/fundlix-devops"
+  python3 -I -B demo/upgrade.py --local-no-eval
+)
 ```
 
-On macOS, use the corresponding `shasum -a 256 -c` checksum invocation.
-Do not extract an unverified archive. The ordinary local scenario needs
+Run the whole block in a POSIX-compatible shell (including macOS zsh). It uses the
+already-required Python standard library on both Linux and macOS; no separate
+checksum utility is needed. The subshell stops on error without exiting your
+interactive shell. Do not extract an unverified archive. The ordinary local scenario needs
 Python 3.12+ and an installed Node runtime with standard crypto, with no Git,
 npm, provider or supplied credential at execution time. See
 [the cold local CLI and readback](DELIVERY.md#cold-local-install-no-eval-no-github-account).
