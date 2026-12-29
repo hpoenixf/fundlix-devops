@@ -110,7 +110,7 @@ def snapshot(operator, folder, *, target=None):
         operator.receiver.ledger.db.backup(copy)
 
 
-def exercise(root, settings, *, save_state=None):
+def exercise(root, settings, *, save_state=None, bundle=False):
     # Fixture modules load their own example JSON. A validation-only run must
     # still work when someone is editing those files or they are unavailable.
     from demo.adapters import OfflineTool, WebFixture
@@ -136,7 +136,7 @@ def exercise(root, settings, *, save_state=None):
         starts = op.starts
         snapshot(op, save_state)
 
-    with closing(WebFixture(website, settings)) as web, closing(SyntheticSQLite()) as db:
+    with closing(WebFixture(website, settings, bundle=bundle)) as web, closing(SyntheticSQLite()) as db:
         web.enroll()
         baseline = web.ledger.checkpoint(web.target)
         config = Configuration(website / "settings.json")
@@ -274,11 +274,14 @@ def main():
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--validate-policy", type=Path, metavar="FILE",
                          help="validate only the given policy and print its canonical digest")
+    parser.add_argument("--bundle", action="store_true", help="use the enrolled HTML, CSS and module fixture")
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     display.add_argument("--local-no-eval", action="store_true", help="fresh synthetic local static A/B/rollback, no Git queue or Eval")
     display.add_argument("--local-forward", action="store_true", help="two local executor upgrades and fixed-worker product delivery")
     args = parser.parse_args()
+    if args.bundle and (args.local_no_eval or args.local_forward or args.reference or args.validate_policy is not None):
+        parser.error("--bundle requires the full exercise")
     if (args.local_no_eval or args.local_forward) and args.policy is not None:
         parser.error("local no-Eval fixture does not load an external policy")
     if args.validate_policy is not None:
@@ -304,7 +307,7 @@ def main():
                 view = None
             else:
                 summary, view = exercise(Path(folder).resolve(), config_json(args.policy or HERE / "examples/policy.json"),
-                                         save_state=args.save_state)
+                                         save_state=args.save_state, bundle=args.bundle)
         print(json.dumps(view if args.monitor else summary, indent=2))
     except Exception as exc:
         from protocol.deploy_protocol import Block
