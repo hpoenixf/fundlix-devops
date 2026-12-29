@@ -385,7 +385,9 @@ class Delivery:
         row = self.ledger.original(self.target, rid)
         intent = row["intent"]
         checkpoint = self.ledger.checkpoint(self.target)
-        need(not contract.bound(self.target, intent) and row["phase"] == "observe-only" and not row["switched"] and
+        versioned = contract.bound(self.target, intent)
+        need((not versioned or (row["installed"] and getattr(adapter, "protocol_version", None) == 2))
+             and row["phase"] == "observe-only" and not row["switched"] and
              adapter.kind == intent["plan"]["kind"] == "executor" and
              checkpoint["generation"] == intent["generation"] and checkpoint["active"] != intent["artifact"],
              "INTERRUPTED_EXECUTOR_REQUIRED")
@@ -396,6 +398,9 @@ class Delivery:
             proof = adapter.inspect_no_handoff(intent, checkpoint, challenge)
             expected = dict(binding(intent, challenge), handoff="not-dispatched", closed=True,
                             runningSlot=checkpoint["active"]["digest"]["value"], activationId=checkpoint["activationId"])
+            if versioned:
+                self._predecessor(intent, checkpoint)
+                expected["activationSha256"] = digest(checkpoint["activation"])
             need(type(proof) is dict and proof.get("closed") is True and proof == expected, "HANDOFF_UNCONFIRMED")
             self._save(intent, dict(observedAt=int(self.clock()), receiptSha256=digest(proof), checks={},
                                     matched=False, terminal=True, handoff="not-dispatched"))

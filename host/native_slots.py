@@ -11,6 +11,8 @@ import re
 import stat
 import tempfile
 
+MAX_FILE_BYTES = 24576
+
 
 def require(ok, code):
     if not ok:
@@ -32,10 +34,12 @@ def _sync(path):
 class NativeSlots:
     """Use a dedicated private root; the existing caller serializes every writer."""
 
-    def __init__(self, root, names, inspect_files, verify_idle):
+    def __init__(self, root, names, inspect_files, verify_idle, *, immutable=False):
         self.root = Path(root)
         self.uid = os.geteuid()
         require(self.uid != 0, 'NONROOT_REQUIRED')
+        require(type(immutable) is bool, 'INVALID_SLOT_PROFILE')
+        self.immutable = immutable
         require(self.root.is_absolute() and self.root.resolve() == self.root, 'INVALID_SLOT_ROOT')
         self._directory(self.root)
         require(type(names) in (tuple, list) and 1 <= len(names) <= 24 and
@@ -49,27 +53,36 @@ class NativeSlots:
         st = path.lstat()
         require(stat.S_ISDIR(st.st_mode) and st.st_uid == self.uid and not st.st_mode & 0o077,
                 'UNTRUSTED_DIRECTORY')
+        if self.immutable:
+            require(stat.S_IMODE(st.st_mode) == 0o700 and path.resolve() == path, 'UNTRUSTED_DIRECTORY')
 
     def _identity(self, files):
         require(type(files) is dict and set(files) == set(self.names), 'UNEXPECTED_FILES')
         for text in files.values():
-            require(type(text) is str and 0 < len(text.encode('utf-8')) <= 24576, 'INVALID_SIZE')
+            require(type(text) is str and 0 < len(text.encode('utf-8')) <= MAX_FILE_BYTES, 'INVALID_SIZE')
         # Same UTF-8 / ASCII-escaped, sorted compact JSON wire identity as the native receiver.
         return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
     def read_files(self, digest):
         require(_digest(digest), 'BAD_SLOT')
+        if self.immutable:
+            self._directory(self.root)
         folder = self.root / digest
         self._directory(folder)
         require({p.name for p in folder.iterdir()} == set(self.names), 'UNEXPECTED_FILES')
         files = {}
         for name in self.names:
-            fd = os.open(folder / name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            path = folder / name
+            if self.immutable:
+                require(stat.S_ISREG(path.lstat().st_mode), 'UNTRUSTED_SLOT_FILE')
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             with os.fdopen(fd, 'rb') as f:
                 st = os.fstat(f.fileno())
                 require(stat.S_ISREG(st.st_mode) and st.st_uid == self.uid and not st.st_mode & 0o022
-                        and 0 < st.st_size <= 24576, 'UNTRUSTED_SLOT_FILE')
-                raw = f.read(24577)
+                        and 0 < st.st_size <= MAX_FILE_BYTES, 'UNTRUSTED_SLOT_FILE')
+                if self.immutable:
+                    require(stat.S_IMODE(st.st_mode) == 0o400 and st.st_nlink == 1, 'UNTRUSTED_SLOT_FILE')
+                raw = f.read(MAX_FILE_BYTES + 1)
                 require(len(raw) == st.st_size, 'SLOT_CORRUPT')
                 files[name] = raw.decode('utf-8')
         require(self._identity(files) == digest, 'SLOT_CORRUPT')
@@ -84,12 +97,14 @@ class NativeSlots:
         """Install to an inactive sibling; never touches the current selector."""
         require(_digest(target) and self._identity(files) == target, 'BUNDLE_MISMATCH')
         require(self.inspect_files(dict(files)) is None, 'INCOMPATIBLE_INTERFACE')
+        if self.immutable:
+            self._directory(self.root)
         if not os.path.lexists(self.root / target):
             with tempfile.TemporaryDirectory(dir=self.root) as temp:
                 folder = Path(temp)
                 for name in self.names:
                     with (folder / name).open('xb') as out:
-                        os.fchmod(out.fileno(), 0o600)
+                        os.fchmod(out.fileno(), 0o400 if self.immutable else 0o600)
                         out.write(files[name].encode('utf-8'))
                         out.flush()
                         os.fsync(out.fileno())

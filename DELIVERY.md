@@ -98,6 +98,102 @@ also exercise a simulated paid reservation with the wrong launch identity.
 No bill, protected issuer, real server or deployment is qualified by this run.
 Both `productionQualification` and `releaseEligible` remain false.
 
+## Signed supervisor capsules
+
+The [inner receiver upgrade](#two-forward-upgrades-in-one-cold-installation)
+keeps the outer operator fixed. This separate example replaces the operator
+code itself. After [verifying the source archive](RELEASE.md#source-archive-candidate),
+run from its root with the same non-root account, Python 3.12+, Node and
+loopback access. The example uses a POSIX directory lock.
+
+```sh
+python3 -I -B demo/capsule.py
+```
+
+Read `generations` and `requests` together. The baseline A runs the first
+upgrade, B runs the second and C verifies a fresh approval of its own bytes.
+Each `callerSha256` must match the corresponding generation's measured
+`sourceSha256`. Three different slots are fetched once each, including
+enrollment. The last request returns `current-verified` without another
+download, installation or switch. Replaying the original three IDs after the
+application run makes zero ledger writes.
+
+The selected C module contains the actual application supervisor procedure.
+It checks the accepted original, launch identity, instance and selector before
+delivering two fresh site packages, changing HTTP cache policy, restarting and
+rolling back. The five HTTP observations use the same C digest. One Python
+supervisor process reopens one ledger between ticks, and the disposable site
+uses short-lived loopback workers. All keys, products and clock readings are
+synthetic. No paid provider runs, Eval stays `not_configured` and the report
+keeps both release eligibility and production qualification false.
+
+### Enroll an existing host once
+
+1. Keep the unit, trusted Python runtime, [stable selector](host/supervisor.py),
+   shared libraries and receiver lock outside the versioned code root. Use
+   the existing non-root receiver identity, a private 0700 root, and the
+   existing environment ledger. The hosting application retains its own
+   product adapter, settings, registry and credentials. Do not copy any of
+   them into the archive.
+2. Under the installation's exclusive receiver lock, register a v2 executor
+   target with only deploy and health for this code-only profile. Verify
+   baseline A, its original signature and running identity under the
+   installation's enrollment procedure. Retain the approved source binding,
+   original intent, public verification material and immutable descriptor
+   for each generation, including the baseline. The public
+   [fixture](demo/capsule.py) demonstrates this step with ephemeral keys.
+   The public authority contract admits only synthetic issuers. Real trust
+   enrollment and operational qualification belong to the protected adapter.
+3. Supply the existing `Delivery` and installed callbacks to
+   `SupervisorSelector`. The lock factory must serialize all local writers
+   across verification, selection and startup. The idle check raises on
+   active work. `resolve(request_id)` returns the exact protected
+   `Capsule(intent, descriptor, pins)`. `fetch(archive_sha256)` reads original
+   bytes by digest from the approved release source. The installed
+   `reviewed(source_sha256)` checks a separately reviewed code allowlist.
+   The read-only `environment()` supplies the observed configuration and
+   migration digests. A registration event
+   supplies only `reference(intent)`. Never take source paths, programs,
+   resolver code or verification keys from that event.
+4. On subsequent unit invocations call `selector.submit(packet)` for an
+   approved update and `selector.collect(request_id)` for observation in
+   the same process while it retains the measured startup evidence. Both
+   methods acquire the lock. If the process exits before confirmation, a
+   cold observer holds the request for independent reconciliation. It must
+   never relaunch a candidate to reconstruct missing evidence. To run ordinary work, hold that same
+   lock, call `selector.enter()` and invoke the reviewed operator on the
+   returned module. Keep import and `startup()` deterministic, passive and
+   free of work. Only an accepted generation may process a later job.
+   The operator selected at the next tick comes from the immutable slot.
+   No per-version service change or manual upload is part of this path.
+
+### Trust and recovery
+
+The same v2 signature covers the `supervisor-capsule@1` descriptor through
+`plan.releaseProofSha256`. It binds the previous and target generations,
+repository, revision, tree, version, archive and manifest digests and the
+fixed entrypoint `supervisor.py`. The manifest maps that one filename to the
+SHA-256 of its UTF-8 bytes. The reviewed archive must contain only this file.
+Use a single gzip stream and a regular flat USTAR member with mode 0644.
+Limit the file to 24,576 bytes and keep configuration and migration identities unchanged. The selector checks
+the authorization again at entry, reads back the exact 0400 single-link
+slot file and loads only the verified bytes with its canonical filename.
+The installation identity binds the launch request and observed slot file
+metadata. Replacing the file, even with identical bytes, requires reconciliation.
+The directory owner remains trusted. Reviewed Python runs with the operator's
+permissions. This mechanism supplies no sandbox for untrusted code.
+
+| Observation | Safe response |
+| --- | --- |
+| Signature, entrypoint, predecessor, pins or slot permissions disagree | Reject the request or stop the tick. Do not run unverified code. |
+| Passive startup explicitly rejects a version before handoff | Restore and reread the verified predecessor under the same lock. Only confirmed absence of continuation permits a terminal blocked receipt. |
+| Lost confirmation, ambiguous startup error, changed instance or unconfirmed restore | Keep the original unresolved. Reconcile using independent evidence. Do not rerun code to create a receipt, dispatch again, or release a paid reservation. |
+| Known original ID | Read back the original. Never re-fetch or invoke the upgrade again. |
+
+This recovery covers a failed startup before handoff. It does not reverse a
+completed deployment or change the product database. Test the refusal and
+budget cases with the existing host test discovery command in [RELEASE.md](RELEASE.md).
+
 ## First run
 
 Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/usr/bin/git`, private temporary storage and IPv4 loopback. Use an audited checkout. The exercise runs offline after cloning. It installs only its own synthetic npm package in a disposable directory.

@@ -122,6 +122,35 @@ class ColdLocalTests(unittest.TestCase):
             self.assertEqual(read(product, two["requestId"]).returncode, 2)
             self.assertEqual(read(worker, back["requestId"]).returncode, 2)
 
+    def test_code_only_supervisor_changes_on_the_next_tick_without_provisioning(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            env = self.cold_environment(base)
+            run = subprocess.run([sys.executable, "-I", "-B", str(ROOT/"demo/capsule.py")],
+                                 cwd=base, env=env, text=True, capture_output=True, check=True, timeout=90)
+            report = json.loads(run.stdout)
+            self.assertTrue(report["synthetic"])
+            self.assertFalse(report["productionQualification"] or report["releaseEligible"])
+            generations = report["generations"]
+            self.assertEqual([x["generation"] for x in generations], [0, 1, 2])
+            for key in ("origin", "sourceSha256", "slotSha256", "version"):
+                self.assertEqual(len({x[key] for x in generations}), 3)
+            self.assertEqual([row["callerSha256"] for row in report["requests"]],
+                             [x["sourceSha256"] for x in generations])
+            self.assertEqual([row["outcome"] for row in report["requests"]],
+                             ["checks-passed", "checks-passed", "current-verified"])
+            self.assertEqual(report["archiveFetches"], 3)
+            results = report["products"]
+            self.assertFalse(results["liveProcessesAtExit"] or results["evaluationModuleLoaded"])
+            self.assertEqual([x["operation"] for x in results["receipts"]],
+                             ["deploy", "deploy", "configure", "restart", "rollback"])
+            self.assertNotEqual(results["receipts"][0]["http"], results["receipts"][1]["http"])
+            for row in results["receipts"]:
+                self.assertEqual(row["executorSha256"], generations[-1]["slotSha256"])
+                self.assertEqual(row["evaluation"], "not_configured")
+                self.assertTrue(row["http"]["matched"])
+            self.assertFalse(list((base/"temp").iterdir()))
+
 
 if __name__=="__main__":
     unittest.main()
