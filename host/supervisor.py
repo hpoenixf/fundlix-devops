@@ -219,7 +219,13 @@ class SupervisorSelector:
 
     def collect(self, rid):
         with self.lock():
-            return self.receiver.collect(rid, _Upgrade(self, self.approved(rid)))
+            receiver = self.receiver
+            original = receiver.ledger.original(receiver.target, rid)
+            # A recorded terminal needs neither an available original source
+            # nor fresh authorization. Nonterminal observations still do.
+            if original["phase"] in ("accepted", "blocked"):
+                return receiver.collect(rid, _Upgrade(self))
+            return receiver.collect(rid, _Upgrade(self, self.approved(rid)))
 
 
 class _Upgrade:

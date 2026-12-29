@@ -188,3 +188,69 @@ class SupervisorRejection(unittest.TestCase):
         self.assertEqual(op.selector.submit(packet)["disposition"], "readback-only")
         with self.assertRaisesRegex(ValueError, "SUPERVISOR_ON_HOLD"):
             op.measure()
+
+    def test_terminal_collect_uses_only_original_ledger_after_source_loss(self):
+        from unittest.mock import Mock
+
+        op = self.op
+        accepted = op.approve(op.build(1))
+        self.assertEqual(op.selector.submit(accepted)["phase"], "installed")
+        self.assertEqual(op.selector.collect(accepted["requestId"])["phase"], "accepted")
+        blocked = op.approve(op.build(2, boot_version=f"{op.series}.0.9"))
+        self.assertEqual(op.selector.submit(blocked)["phase"], "blocked")
+        op.reopen()
+        before = self.state()
+        fetches = list(op.fetches)
+        resolver = Mock(side_effect=KeyError("retained source unavailable"))
+        previous_authorize = op.receiver.authorize
+        authorize = Mock(side_effect=AssertionError("terminal collect cannot reauthorize"))
+        op.selector.resolve = resolver
+        op.receiver.authorize = authorize
+        for packet, phase in ((accepted, "accepted"), (blocked, "blocked")):
+            with self.subTest(phase=phase):
+                rid = packet["requestId"]
+                original = op.ledger.lookup(rid)
+                self.assertEqual(original["phase"], phase)
+                self.assertEqual(op.selector.collect(rid), original)
+        resolver.assert_not_called()
+        authorize.assert_not_called()
+        # submit is an externally authenticated request and retains the
+        # original Ledger.claim authorization contract even on replay.
+        op.receiver.authorize = previous_authorize
+        for packet in (accepted, blocked):
+            self.assertEqual(op.selector.submit(packet)["disposition"], "readback-only")
+        resolver.assert_not_called()
+        self.assertEqual(self.state(), before)
+        self.assertEqual(op.fetches, fetches)
+        self.assertIsNone(op.selector._loaded)
+
+    def test_unresolved_collect_does_not_bypass_original_authorization_or_relaunch(self):
+        from unittest.mock import Mock
+
+        op = self.op
+        packet = op.approve(op.build(1))
+        rid = packet["requestId"]
+        self.assertEqual(op.selector.submit(packet)["phase"], "installed")
+        op.reopen()
+        before = self.state()
+        fetches = list(op.fetches)
+        resolver = Mock(side_effect=KeyError("retained source unavailable"))
+        op.selector.resolve = resolver
+        with self.assertRaisesRegex(KeyError, "retained source unavailable"):
+            op.selector.collect(rid)
+        resolver.assert_called_once_with(rid)
+        self.assertEqual(op.selector.submit(packet)["disposition"], "readback-only")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(op.ledger.lookup(rid)["phase"], "installed")
+        self.assertIsNone(op.selector._loaded)
+        op.selector.resolve = op.approvals.__getitem__
+        original = op.approvals[rid]
+        op.issuer.sign(original.intent, wrong=True)
+        with self.assertRaisesRegex(ValueError, "VERIFIED_AUTHORIZATION_REQUIRED"):
+            op.selector.collect(rid)
+        self.assertEqual(self.state(), before)
+        op.issuer.sign(original.intent)
+        self.assertEqual(op.selector.collect(rid)["phase"], "observe-only")
+        self.assertEqual(op.selector.submit(packet)["disposition"], "readback-only")
+        self.assertIsNone(op.selector._loaded)
+        self.assertEqual(op.fetches, fetches)
