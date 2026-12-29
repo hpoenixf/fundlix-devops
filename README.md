@@ -39,6 +39,8 @@ python3 -I -B demo/upgrade.py
 
 Follow [installation, normal upgrades and recovery](DELIVERY.md) to trace nine synthetic requests through the Git inbox, durable claim, independent checks and original notification. The exercise covers executor replacement, a configuration change, disposable SQL, inactive npm qualification and a static Web release with exact rollback. To inspect a result after shutdown, [save and reopen a receipt](DELIVERY.md#read-an-existing-request) without starting another exercise. See [candidate scope](RELEASE.md) and [#20](https://github.com/hpoenixf/fundlix-devops/issues/20).
 
+For a site with separate CSS and JavaScript, run the [flat bundle exercise](artifacts/adapters/static-web/README.md#planned-receiver-for-an-enrolled-bundle). Use the [saved cost summary](demo/README.md#summarize-saved-receiver-costs) to compare recorded requests without running delivery again.
+
 ## Optional: try the local example
 
 Requires Python 3.12+ and Node.js 22.14+ on a POSIX host. No keys, cloud account, dependencies to install, paid models, or real server are needed for the synthetic demo.
@@ -67,7 +69,7 @@ Use [SKILL.md](SKILL.md) to identify the authorized source, target and acceptanc
 
 ## Connect an authorized host
 
-Keep the operator’s existing Issue router, single claimant and notifier. The router records one authorized request and exits. The server [fetches the queued packet](host/README.md), checks authorization and claims it using the existing deployment process. It sends the observed result back to the original Issue. A queue record or comment is not evidence that a service changed. [Summarize the existing independent delivery readbacks](host/README.md#read-delivery-progress-without-dispatching-another-request) to see a missing or stale check without losing a completed evaluation or triggering another request.
+Keep the operator’s existing Issue router, single claimant and notifier. The router [registers one approved Issue and exits](GITHUB.md). The server [fetches the queued packet](host/README.md), checks authorization and claims it using the existing deployment process. It sends the observed result back to the original Issue. A queue record or comment is not evidence that a service changed. [Summarize the existing independent delivery readbacks](host/README.md#read-delivery-progress-without-dispatching-another-request) to see a missing or stale check without losing a completed evaluation or triggering another request.
 
 For several projects or environments, the [local delivery monitor](host/README.md#monitor-existing-receipts-and-log-sources) shows the same bound readbacks beside independently observed, redacted event metadata and source coverage. It does not collect raw logs, contact a server or authorize an operation.
 

@@ -37,6 +37,17 @@ class ValidatePolicy(unittest.TestCase):
                              dict(valid=True, policySha256=policy(settings), authorizesMutation=False))
         self.assertEqual(self.check("--save-state", str(self.folder / "state")).returncode, 2)
 
+    def test_bundle_cannot_be_ignored_by_non_web_modes(self):
+        for mode in (["--local-no-eval"], ["--local-forward"], ["--reference"],
+                     ["--validate-policy", str(self.path)]):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "demo/upgrade.py"),
+                                         "--bundle", *mode], cwd=self.folder, env={"PATH": ""},
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"--bundle requires the full exercise", result.stderr)
+                self.assertEqual(list(self.folder.iterdir()), [])
+
     def test_malformed_default_example_has_no_import_traceback(self):
         # Reproduce editing the default file itself, without touching the checkout.
         for name in ("demo", "host", "protocol"):

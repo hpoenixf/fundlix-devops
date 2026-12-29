@@ -19,7 +19,9 @@ DEFAULT_POLICY = json.loads((HERE / "examples/policy.json").read_bytes())
 
 def archive(files):
     out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+    # Flat Web profiles permit names beyond the 100-byte USTAR field.
+    fmt = tarfile.PAX_FORMAT if any(len(name.encode()) > 100 for name in files) else tarfile.USTAR_FORMAT
+    with tarfile.open(fileobj=out, mode="w", format=fmt) as bundle:
         for name, text in sorted(files.items()):
             value = text.encode()
             info = tarfile.TarInfo(name)
