@@ -23,10 +23,27 @@ Its exact normalized schema is `deploy-evidence-verification@1`: `binding` as ab
 
 The new synthetic source's `synthetic_acceptance_receipt_check` deliberately returns false at the existing `Ledger.observe(receipt_check=...)` acceptance seam. This is exercised against the existing ledger decision in isolation: even a synthetically successful report cannot transition to accepted. Existing install/switch/native historic checks and previously admitted formats stay as they are; the seam is **not** claimed to be wired into any live publisher. A real issuer admission/verifier and protected release-decision integration are separate reviewed work. Do not route the new synthetic source through the historical native observer as a fallback.
 
+## Reopen a v2 evidence reader
+
+1. Before authorizing delivery, freeze the questions, rubrics, threshold, request budget and expected slot count. Pin the evaluation plan digest and count in the signed policy. After launch, bind the independently observed activation, candidate and environment to the signed statement separately. The frozen plan stays unchanged.
+2. Keep the enrolled public key, original score and usage records, budget history and the canonical digest of the original trust registration in protected coordinator storage. Key this material by the original request and provider. On restart restore the same pin and verifier from that storage. Recomputing the pin from the latest transport would let a replacement receipt extend its own validity.
+3. Select the read-only adapter for that request under the existing receiver lock. The installed `read()` returns only `(envelope_bytes, registration)`. A different provider or registration is rejected before verification.
+
+```python
+receiver.evidence_reader = registered_evidence_reader(
+    provider_ref, original_registration_sha256, read=read, verify=verify)
+result = receiver.collect(request_id, application_adapter)
+```
+
+The existing producer can continue supplying its original format through its reviewed verifier. The adapter adds no execution path or storage. If protected trust is unavailable, keep required acceptance unresolved. Never enroll a replacement from the supplied bytes. Real issuer admission and live release decisions require separate review.
+
+The v2 regression launches a disposable loopback site and keeps it running while reopening the receiver and SQLite ledger. It removes the synthetic signer and disables the test producer before collection. Health passes and the original two-slot policy passes, yet required acceptance stays `observe-only` with `unverified` evidence and `releaseEligible: false`. A changed score signed with the same key, a replaced registration or an extended validity window yields `unknown`. Restoring the original bytes reproduces the first observation without another dispatch.
+
 ## Reproduce
 
 ```sh
-python3 -B -m unittest discover -s host -p 'test_acceptance_evidence.py' -v
+python3 -B -m unittest -v host.test_acceptance_evidence \
+  host.test_activation_contract.ActivationTests.test_frozen_external_evidence_survives_receiver_restart_without_redispatch
 (cd protocol && python3 -B -m unittest -v test_deploy_protocol.py)
 ```
 

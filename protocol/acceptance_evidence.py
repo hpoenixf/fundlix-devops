@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 
-from .deploy_protocol import Block, KEY, REV, SHA, artifact, canonical, matches, need, shape
+from .deploy_protocol import Block, KEY, REV, SHA, artifact, canonical, digest, matches, need, shape
 from .readback_progress import delivery_progress
 
 _REGISTRATION = {
@@ -59,6 +59,25 @@ def _registration(value):
          "EVIDENCE_REGISTRATION_INVALID")
     # Snapshot before calling any external verification code.
     return json.loads(canonical(value))
+
+
+def registered_evidence_reader(provider_ref, registration_sha256, *, read, verify):
+    """Bind Delivery.evidence_reader to one independently retained registration.
+
+    Restore the original pin and verifier from protected installation state,
+    never from read(). The source supplies data only, including after restart.
+    """
+    need(matches(KEY, provider_ref) and matches(SHA, registration_sha256)
+         and callable(read) and callable(verify), "EVIDENCE_SOURCE_INVALID")
+
+    def reader(ref):
+        need(ref == provider_ref, "EVIDENCE_SOURCE_CHANGED")
+        raw, registration = read()
+        registered = _registration(registration)
+        need(digest(registered) == registration_sha256, "EVIDENCE_REGISTRATION_CHANGED")
+        return raw, registered, verify
+
+    return reader
 
 
 @dataclass(frozen=True)
