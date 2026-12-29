@@ -43,6 +43,61 @@ requires protected admission, live adapters and independently observed runtime.
 The full RC2 synthetic Git/SQL/npm/notification exercise remains separately
 reproducible below; it is not a dependency of this no-Eval local scenario.
 
+## Two forward upgrades in one cold installation
+
+After the same [archive verification](RELEASE.md#source-archive-candidate),
+run this separate exercise in a fresh directory. The only external runtime
+used by Python is Node for disposable signatures. No Git credentials, Eval
+service, npm install, network beyond loopback or existing ledger is needed.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  python3 -I -B demo/upgrade.py --local-forward --save-state "$work/state" > "$work/report.json"
+  python3 -I -B - "$work" <<'PY'
+import json, pathlib, subprocess, sys
+work = pathlib.Path(sys.argv[1])
+report = json.loads((work / "report.json").read_text())
+for target, rows in ((report["executorId"], report["upgrades"]),
+                     (report["applicationId"], report["products"]["receipts"])):
+    for row in rows:
+        output = subprocess.check_output([sys.executable, "-I", "-B", "host/readback.py",
+                                          "--state", str(work / "state" / target),
+                                          "--request", row["requestId"]])
+        status = json.loads(output)
+        print(status["kind"], status["operation"], status["phase"], status["selectionState"],
+              status["latestObservation"]["evaluation"]["state"])
+PY
+  echo "Synthetic report and readback snapshots in $work"
+)
+```
+
+The local supervisor enrolls a synthetic running baseline once, then hands
+off twice to newly reviewed receiver module sets in native slots. Each set
+contains the receiver entry point, product exercise, rules and bindings.
+The Python runtime, public libraries and supervisor stay fixed. The second
+handoff loses its acknowledgement after launch. Reopening the same SQLite
+ledger and replaying the reference must yield `readback-only`. Only fresh
+observation of that original process can resolve `observe-only`.
+
+The final worker checks its launch request, accepted generation, measured
+instance and selected slot before creating a separate application target in
+the same ledger. It starts an initial page, delivers two new packages, changes
+the second package's HTTP cache policy, restarts the same bytes and restores
+the first delivered package. Loopback reads check the body and Cache-Control.
+Expect three executor starts, six site starts, seven accepted requests and
+zero workers left. Each target has one current request. The other five are
+superseded. All seven report `not_configured` for Eval.
+
+The two target directories contain readback snapshots of the same synthetic
+database, never installed slots or signing keys. They are for inspection only.
+An unmatched runtime stays unresolved. Do not repeat the handoff or release a
+reservation on that basis. The [negative tests](host/test_claim_admission.py)
+also exercise a simulated paid reservation with the wrong launch identity.
+No bill, protected issuer, real server or deployment is qualified by this run.
+Both `productionQualification` and `releaseEligible` remain false.
+
 ## First run
 
 Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/usr/bin/git`, private temporary storage and IPv4 loopback. Use an audited checkout. The exercise runs offline after cloning. It installs only its own synthetic npm package in a disposable directory.

@@ -15,16 +15,19 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ColdLocalTests(unittest.TestCase):
+    def cold_environment(self, base):
+        binaries, home, temp = base/"bin", base/"home", base/"temp"
+        for directory in (binaries, home, temp):
+            directory.mkdir()
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        (binaries/"node").symlink_to(Path(node).resolve())
+        return dict(PATH=str(binaries), HOME=str(home), TMPDIR=str(temp), LANG="C.UTF-8")
+
     def test_no_eval_static_http_and_original_readback(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as folder:
             base=Path(folder).resolve()
-            binaries=base/"bin"; binaries.mkdir()
-            home=base/"home";home.mkdir()
-            temp=base/"temp";temp.mkdir()
-            node=shutil.which("node")
-            self.assertIsNotNone(node)
-            (binaries/"node").symlink_to(Path(node).resolve())
-            env=dict(PATH=str(binaries),HOME=str(home),TMPDIR=str(temp),LANG="C.UTF-8")
+            env = self.cold_environment(base)
             saved=base/"saved"
             run=subprocess.run([sys.executable,"-I","-B",str(ROOT/"demo/upgrade.py"),
                                "--local-no-eval","--save-state",str(saved)],cwd=base,env=env,
@@ -57,6 +60,67 @@ class ColdLocalTests(unittest.TestCase):
                                     capture_output=True,text=True,timeout=5)
             self.assertEqual(repeated.returncode,2)
             self.assertEqual(read(r["forwardRequestId"]),first)
+
+    def test_two_forward_upgrades_and_five_application_operations_on_one_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            env = self.cold_environment(base)
+            saved = base / "saved"
+            run = subprocess.run([sys.executable, "-I", "-B", str(ROOT/"demo/upgrade.py"),
+                                  "--local-forward", "--save-state", str(saved)], cwd=base, env=env,
+                                 capture_output=True, text=True, timeout=75, check=True)
+            report = json.loads(run.stdout)
+            self.assertTrue(report["synthetic"])
+            self.assertFalse(report["releaseEligible"] or report["productionQualification"])
+            self.assertEqual((report["executorStarts"], report["liveProcessesAtExit"]), (3, 0))
+            one, two = report["upgrades"]
+            self.assertEqual(len({report["baselineSha256"], one["artifactSha256"], two["artifactSha256"]}), 3)
+            self.assertNotEqual(one["instanceSha256"], two["instanceSha256"])
+            self.assertEqual((one["firstPhase"], two["firstPhase"]), ("installed", "observe-only"))
+            self.assertTrue(all(row["replay"] == "readback-only" for row in (one, two)))
+            site = report["products"]
+            self.assertEqual((site["starts"], site["installedSlots"], site["evaluationModuleLoaded"]), (6, 3, False))
+            b, c, config, restart, back = site["receipts"]
+            self.assertEqual([x["operation"] for x in site["receipts"]],
+                             ["deploy", "deploy", "configure", "restart", "rollback"])
+            self.assertNotEqual(b["artifactSha256"], c["artifactSha256"])
+            self.assertEqual(b["artifactSha256"], back["artifactSha256"])
+            self.assertEqual(b["http"], back["http"])
+            self.assertNotEqual(c["configSha256"], config["configSha256"])
+            self.assertEqual(config["configSha256"], restart["configSha256"])
+            self.assertNotEqual(config["instanceSha256"], restart["instanceSha256"])
+            for item in site["receipts"]:
+                self.assertEqual(item["executorSha256"], two["artifactSha256"])
+                self.assertTrue(item["http"]["matched"] and item["http"]["status"] == 200)
+            for item in (config, restart):
+                self.assertEqual(item["artifactSha256"], c["artifactSha256"])
+
+            # The two exported target views use identical snapshots of the same database.
+            worker = saved / report["executorId"]
+            product = saved / report["applicationId"]
+            self.assertEqual((worker/"ledger.sqlite3").read_bytes(), (product/"ledger.sqlite3").read_bytes())
+
+            def read(path, rid):
+                return subprocess.run([sys.executable, "-I", "-B", str(ROOT/"host/readback.py"),
+                                       "--state", str(path), "--request", rid], cwd=base, env=dict(env, PATH=""),
+                                      capture_output=True, text=True, timeout=5)
+
+            for path, rows in ((worker, report["upgrades"]), (product, site["receipts"])):
+                for generation, row in enumerate(rows, 1):
+                    result = read(path, row["requestId"])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    status = json.loads(result.stdout)
+                    self.assertEqual(status["phase"], "accepted")
+                    self.assertEqual(status["selectionState"], "current" if generation == len(rows) else "superseded")
+                    self.assertFalse(status["authorizesMutation"] or status["releaseEligible"])
+                    self.assertEqual(status["measuredStages"]["execution"]["calls"], 1)
+                    self.assertEqual(status["latestObservation"]["evaluation"]["state"], "not_configured")
+                    actual = status["latestObservation"]["activation"]
+                    self.assertEqual(actual["generation"], generation)
+                    self.assertEqual(actual["instanceSha256"], row["instanceSha256"])
+                    self.assertEqual(actual["artifact"]["digest"]["value"], row["artifactSha256"])
+            self.assertEqual(read(product, two["requestId"]).returncode, 2)
+            self.assertEqual(read(worker, back["requestId"]).returncode, 2)
 
 
 if __name__=="__main__":

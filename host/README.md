@@ -12,6 +12,26 @@ The notifier checks the original Issue and the bound host result under its exist
 
 For a release adapter, `activate(intent, checkpoint, *, reauthorize)` must call the trusted grant check immediately before selection. The native executor checks again while still idle before handing off. A refusal there restores and rereads the previous selector. After any attempted handoff, use independent observation only. For a confirmed pre-handoff cancellation, the optional installed `handoff_status(question, timeout)` must return the exact request ID, intent digest and challenge from the question, plus `handoff="not-dispatched"`, `closed=true`, previous `runningSlot` and `activationId`. The supervisor must authoritatively rule out queued or future continuation. The adapter also probes the running predecessor and checks its selection. Never infer this response from absence in a log.
 
+### V2 executor handoff
+
+For [the synthetic forward path](../DELIVERY.md#two-forward-upgrades-in-one-cold-installation),
+construct `Executor(..., release=reviewed_release)` from the installed resolver.
+The five fields are `version`, `tree`, `configSha256` (the reviewed bindings digest),
+`migrationSha256` and `releaseProofSha256`. Supply the original component review
+and transport separately. A request cannot supply its own trusted pins.
+Omitting `release` keeps the v1 adapter. The v1 enrollment helper and
+`confirm_no_handoff` remain v1 only.
+
+The protected running probe echoes the challenge, request ID and intent digest.
+It also reports `runningSlot`, `activationId` (the request that actually launched
+this process), `activationSha256` (digest of the observed v2 activation),
+`matched`, `checks` and `terminal`. A predecessor or unchanged-release probe must
+prove the original launch identity even when the probing request is new.
+Use the separately installed activation reader for the full observation.
+On uncertain handoff preserve the original claim and collect evidence only.
+The fixture demonstrates synthetic enrollment and forward deploys. Live
+enrollment, provider trust and executor rollback approval remain separate.
+
 ## Existing non-root receiver: install or roll back its inactive module set
 
 Use `native_slots.NativeSlots` **only** when the enrolled consumer already owns a private directory, its existing lock serializes all writers, and it can independently inspect the idle target. The installed profile supplies the exact module filenames and two local callbacks: `inspect_files(files)` checks compatibility **without executing the module**, and `verify_idle()` checks that the actual service is idle and bound to this selector. Both return None on success and raise on rejection; other return values are refused. Never derive these functions, the directory, or the accepted predecessor from a request. For a root-only or unbound target, stop; this library does not enroll a user or change service permissions.

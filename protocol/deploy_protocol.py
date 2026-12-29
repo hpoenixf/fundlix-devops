@@ -306,6 +306,15 @@ class Ledger:
                 return prior
         raise Block("PREVIOUS_RELEASE_UNVERIFIED")
 
+    def activation_origin(self, target, generation):
+        """The request that started the instance, distinct from its observed digest."""
+        row = self.db.execute("""SELECT a.origin FROM actual_activations a
+                                 JOIN targets t ON t.id=a.target
+                                 WHERE a.target=? AND a.generation=? AND t.manifest=?""",
+                              (target["target"], generation, manifest(target))).fetchone()
+        need(row and matches(SHA, row["origin"]), "EXECUTOR_ORIGIN_REQUIRED")
+        return row["origin"]
+
     def current_activation(self, target, generation):
         row = self.db.execute("SELECT observation FROM actual_activations WHERE target=? AND generation=?",
                               (target["target"], generation)).fetchone()

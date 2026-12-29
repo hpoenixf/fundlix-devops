@@ -10,7 +10,7 @@ import secrets
 from host.delivery import assess, binding, request_id
 from host.native_archive import project_members
 from host.native_slots import NativeSlots
-from protocol.deploy_protocol import (KEY, REV, artifact, canonical, digest, manifest,
+from protocol.deploy_protocol import (KEY, REV, SHA, artifact, canonical, digest, manifest,
                                       matches, need, required_checks, shape, validate_request)
 
 
@@ -27,12 +27,23 @@ def document(text):
 class Executor:
     kind = "executor"
 
-    def __init__(self, root, components, *, idle, compatible, handoff, running, review, archive, handoff_status=None):
+    def __init__(self, root, components, *, idle, compatible, handoff, running, review, archive,
+                 handoff_status=None, release=None):
         self.components = tuple(components)
         need(self.components and all(callable(f) for f in (idle, compatible, handoff, running)),
              "EXECUTOR_BINDINGS_REQUIRED")
         self.compatible, self.handoff, self.running = compatible, handoff, running
         self.review = json.loads(canonical(review))
+        # Only the installed resolver supplies these pins, independently of the request.
+        self._release = None
+        if release is not None:
+            hashes = {"configSha256", "migrationSha256", "releaseProofSha256"}
+            need(shape(release, hashes | {"version", "tree"}) and matches(KEY, release["version"])
+                 and release["configSha256"] == self.review["bindingsSha256"]
+                 and matches(REV, release["tree"]) and all(matches(SHA, release[k]) for k in hashes),
+                 "EXECUTOR_RELEASE_INVALID")
+            self._release = dict(release)
+            self.protocol_version = 2
         self.archive = archive
         self.handoff_status = handoff_status
         self.slots = NativeSlots(root, (*self.components, "executor.json", "bindings.json"),
@@ -53,8 +64,16 @@ class Executor:
              and digest(refs) == spec["bindingsSha256"] and self.compatible(spec, refs) is True,
              "INCOMPATIBLE_BINDINGS")
 
+    def _check_release(self, plan):
+        schema = "delivery-plan@1" if self._release is None else "delivery-plan@2"
+        need(plan.get("schema") == schema, "PROTOCOL_VERSION_MISMATCH")
+        if self._release is not None:
+            need(plan.get("kind") == self.kind and plan.get("reviewSha256") == digest(self.review)
+                 and all(plan.get(k) == v for k, v in self._release.items()), "EXECUTOR_RELEASE_MISMATCH")
+
     def _material(self, intent):
         plan, asset = intent["plan"], intent["artifact"]
+        self._check_release(plan)
         need(plan["kind"] == self.kind and digest(self.review) == plan["reviewSha256"]
              and self.review["repositoryId"] == asset["repositoryId"] and self.review["revision"] == asset["revision"]
              and sha(self.archive) == plan["transportSha256"], "EXECUTOR_SOURCE_MISMATCH")
@@ -74,6 +93,7 @@ class Executor:
         self.slots.install(self._material(intent), intent["artifact"]["digest"]["value"])
 
     def installed(self, intent):
+        self._check_release(intent["plan"])
         asset = artifact(intent["artifact"])
         files = self.slots.read_files(asset["digest"]["value"])
         spec = document(files["executor.json"])
@@ -97,8 +117,15 @@ class Executor:
         question = binding(intent, secrets.token_hex(32))
         live = self.running(dict(question), intent["plan"]["policy"]["timeoutSeconds"])
         need(type(live) is dict and live.get("runningSlot") == before and live.get("matched") is True
-             and live.get("activationId") == checkpoint["activationId"]
              and all(live.get(k) == v for k, v in question.items()), "PREDECESSOR_DRIFT")
+        need(matches(SHA, checkpoint.get("activationId")) and live.get("activationId") == checkpoint["activationId"],
+             "PREDECESSOR_DRIFT")
+        if self._release is not None:
+            need(shape(live, set(question) | {"runningSlot", "activationSha256", "activationId", "matched", "checks", "terminal"})
+                 and live["terminal"] is False and type(live["checks"]) is dict
+                 and type(checkpoint.get("activation")) is dict
+                 and live["activationSha256"] == digest(checkpoint["activation"]) == intent["plan"]["expectedActivationSha256"],
+                 "PREDECESSOR_DRIFT")
         need(self.slots.current() == before, "SELECTION_DRIFT")
 
     def inspect_no_handoff(self, intent, checkpoint, challenge):
@@ -120,7 +147,9 @@ class Executor:
     def enroll(self, ledger, target, intent, *, authorize_enrollment, now):
         """Separate one-time operation. Observe an already running authorized baseline."""
         validate_request(intent, planned=True)
-        need("plan" in intent and intent["operation"] == "deploy" and intent["generation"] == 0
+        need(self._release is None and target["schema"] == "deploy-target@1"
+             and intent.get("plan", {}).get("schema") == "delivery-plan@1"
+             and intent["operation"] == "deploy" and intent["generation"] == 0
              and intent["target"] == target["target"] and intent["manifestDigest"] == manifest(target)
              and intent["issuedAt"] <= now < intent["expiresAt"]
              and authorize_enrollment(target, intent, request_id(intent)) is True, "ENROLLMENT_REFUSED")
