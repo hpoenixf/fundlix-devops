@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from demo.receiver import DEFAULT_POLICY, archive, bundle, identity, intent_for, target
 from host.delivery import assess, request_id
@@ -111,20 +111,68 @@ class ExecutorV2Tests(unittest.TestCase):
 
 
 class ForwardReadbackTests(unittest.TestCase):
-    def test_only_the_original_accepted_second_worker_can_run_the_product_scenario(self):
+    def fixture(self):
         from demo.forward import ForwardFixture
-        from demo.forward_products import exercise_products
 
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         home = Path(temp.name).resolve()
         op = ForwardFixture(home)
         self.addCleanup(op.close)
+        return op
+
+    def test_original_enrollment_required_before_baseline_products(self):
+        from demo.forward_products import exercise_products
+
+        op = self.fixture()
+        baseline = op.enroll()
+        active = op.ledger.checkpoint(op.target)["activation"]
+        origin = request_id(baseline)
+        for intent in (None, dict(baseline, expiresAt=baseline["expiresAt"] - 1)):
+            with self.assertRaises(Block):
+                exercise_products(op.home, op.target, active, origin, baseline=intent)
+        with patch.object(type(op.ledger), "release_binding", return_value=None), self.assertRaises(Block):
+            exercise_products(op.home, op.target, active, origin, baseline=baseline)
+        self.assertFalse((op.home / "site").exists())
+
+    def test_first_accepted_worker_delivers_two_products_without_a_second_upgrade(self):
+        op = self.fixture()
         op.enroll()
         first = op.upgrade(1)
+        before = op.ledger.checkpoint(op.target)
+        worker = op.child
+        result = op.running({"exerciseProducts": True}, 45, limit=16384)
+        b, c = result["receipts"][:2]
+        self.assertEqual([b["operation"], c["operation"]], ["deploy", "deploy"])
+        for key in ("version", "artifactSha256", "requestId"):
+            self.assertNotEqual(b[key], c[key])
+        for row in (b, c):
+            self.assertEqual(row["executorSha256"], first["artifactSha256"])
+            self.assertEqual(op.ledger.original(result["target"], row["requestId"])["phase"], "accepted")
+            self.assertTrue(row["http"]["matched"] and row["http"]["status"] == 200)
+        self.assertIs(worker, op.child)
+        self.assertEqual(op.starts, 2)
+        self.assertEqual(op.ledger.checkpoint(op.target), before)
+        self.assertEqual(op.running({"readActivation": True}, 5)["activation"], before["activation"])
+
+    def test_reject_stale_unaccepted_or_mismatched_workers_before_site_creation(self):
+        from demo.forward_products import exercise_products
+
+        op = self.fixture()
+        home = op.home
+        baseline = op.enroll()
+        first = op.upgrade(1)
         original = op.ledger.checkpoint(op.target)["activation"]
-        with self.assertRaisesRegex(Block, "SELECTED_EXECUTOR_MISMATCH"):
+        with patch.object(type(op.ledger), "original", return_value={"phase": "installed"}), self.assertRaises(Block):
             exercise_products(home, op.target, original, first["requestId"])
+        binding = op.ledger.release_binding(op.target, 1)
+        for invalid in (None, dict(binding, source=digest("other release")), dict(binding, activation=digest("other boot"))):
+            with patch.object(type(op.ledger), "release_binding", return_value=invalid), self.assertRaises(Block):
+                exercise_products(home, op.target, original, first["requestId"])
+        with patch.object(Path, "readlink", return_value=Path("other")), self.assertRaises(Block):
+            exercise_products(home, op.target, original, first["requestId"])
+        with self.assertRaisesRegex(Block, "SELECTED_EXECUTOR_MISMATCH"):
+            exercise_products(home, op.target, original, first["requestId"], baseline=baseline)
 
         # A fresh approval of the same package proves the same instance, not a new start.
         repeat, adapter = op.candidate(1)
@@ -134,10 +182,12 @@ class ForwardReadbackTests(unittest.TestCase):
         self.assertEqual(op.receiver.collect(request_id(repeat), adapter)["phase"], "accepted")
         self.assertEqual(op.starts, 2)
         self.assertEqual(op.ledger.checkpoint(op.target)["activation"], original)
+        with self.assertRaisesRegex(Block, "SELECTED_EXECUTOR_MISMATCH"):
+            exercise_products(home, op.target, original, request_id(repeat))
 
         second = op.upgrade(2)
         running = op.ledger.checkpoint(op.target)["activation"]
-        for actual, origin in ((running, first["requestId"]),
+        for actual, origin in ((original, first["requestId"]), (running, first["requestId"]),
                                (dict(running, instanceSha256=digest("other instance")), second["requestId"])):
             with self.assertRaisesRegex(Block, "SELECTED_EXECUTOR_MISMATCH"):
                 exercise_products(home, op.target, actual, origin)

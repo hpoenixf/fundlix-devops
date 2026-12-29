@@ -234,17 +234,23 @@ def exercise_forward(home, *, save_state=None):
     if save_state is not None:
         save_state.mkdir(mode=0o700)
     with closing(ForwardFixture(home)) as op:
-        op.enroll()
+        enrolled = op.enroll()
         baseline = op.ledger.checkpoint(op.target)["activation"]
-        upgrades = [op.upgrade(1), op.upgrade(2, lose_ack=True)]
-        active = op.ledger.checkpoint(op.target)["activation"]
-        # Ask the running reviewed worker to execute exactly one built-in synthetic scenario.
+        # Exercise the already running worker before any maintenance handoff.
         result = op.running({"exerciseProducts": True}, 45, limit=16384)
         target = result.pop("target")
         site = op.ledger.checkpoint(target)
+        need(op.starts == 1 and op.receiver._actual(enrolled) == baseline
+             and site["accepted"] and site["generation"] == 5
+             and all(row["executorSha256"] == baseline["artifact"]["digest"]["value"]
+                     for row in result["receipts"]), "PRODUCT_EXECUTOR_CHANGED")
+
+        # Independent maintenance exercise on the same ledger.
+        upgrades = [op.upgrade(1), op.upgrade(2, lose_ack=True)]
+        active = op.ledger.checkpoint(op.target)["activation"]
         original = op.ledger.original(op.target, upgrades[-1]["requestId"])
         latest = op.receiver._actual(original["intent"])
-        need(active == latest and op.starts == 3 and site["accepted"] and site["generation"] == 5
+        need(active == latest and op.starts == 3 and op.ledger.checkpoint(target) == site
              and op.ledger.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 7
              and not result["evaluationModuleLoaded"] and "protocol.acceptance_evidence" not in sys.modules,
              "FORWARD_EXERCISE_UNCONFIRMED")
@@ -278,7 +284,7 @@ def main():
     display.add_argument("--monitor", action="store_true", help="show synthetic Web readback before rollback")
     display.add_argument("--reference", action="store_true", help="print contracts and limits without running a fixture")
     display.add_argument("--local-no-eval", action="store_true", help="fresh synthetic local static A/B/rollback, no Git queue or Eval")
-    display.add_argument("--local-forward", action="store_true", help="two local executor upgrades and fixed-worker product delivery")
+    display.add_argument("--local-forward", action="store_true", help="fixed-worker product delivery, then two local executor upgrades")
     args = parser.parse_args()
     if args.bundle and (args.local_no_eval or args.local_forward or args.reference or args.validate_policy is not None):
         parser.error("--bundle requires the full exercise")

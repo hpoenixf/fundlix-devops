@@ -84,13 +84,15 @@ class ColdLocalTests(unittest.TestCase):
             self.assertEqual([x["operation"] for x in site["receipts"]],
                              ["deploy", "deploy", "configure", "restart", "rollback"])
             self.assertNotEqual(b["artifactSha256"], c["artifactSha256"])
+            self.assertNotEqual(b["version"], c["version"])
+            self.assertNotEqual(b["requestId"], c["requestId"])
             self.assertEqual(b["artifactSha256"], back["artifactSha256"])
             self.assertEqual(b["http"], back["http"])
             self.assertNotEqual(c["configSha256"], config["configSha256"])
             self.assertEqual(config["configSha256"], restart["configSha256"])
             self.assertNotEqual(config["instanceSha256"], restart["instanceSha256"])
             for item in site["receipts"]:
-                self.assertEqual(item["executorSha256"], two["artifactSha256"])
+                self.assertEqual(item["executorSha256"], report["baselineSha256"])
                 self.assertTrue(item["http"]["matched"] and item["http"]["status"] == 200)
             for item in (config, restart):
                 self.assertEqual(item["artifactSha256"], c["artifactSha256"])

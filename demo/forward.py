@@ -33,11 +33,15 @@ class ForwardFixture(ReceiverFixture):
     def actual(self, question):
         return self.running(dict(question, readActivation=True), 5)
 
-    def handoff(self, rid, slot, timeout):
+    def handoff(self, rid, slot, timeout, *, baseline=None):
         # The supervisor supplies the enrolled scope and its own process counter.
         # The worker independently measures the selected files, bindings and instance.
-        self.start(rid, slot, timeout, boot=(str(HERE.parent), str(self.home), canonical(self.target), str(self.starts)),
-                   path=os.environ["PATH"])
+        boot = (str(HERE.parent), str(self.home), canonical(self.target), str(self.starts))
+        if baseline is not None:
+            # Only the initial synthetic worker needs its original enrollment
+            # intent. Later workers have an original request in the ledger.
+            boot += (canonical(baseline),)
+        self.start(rid, slot, timeout, boot=boot, path=os.environ["PATH"])
 
     def candidate(self, generation, *, lose_ack=False):
         files, spec = self.approved[generation]
@@ -73,7 +77,7 @@ class ForwardFixture(ReceiverFixture):
         slot = intent["artifact"]["digest"]["value"]
         adapter.slots.install(self.approved[0][0], slot)
         adapter.slots._select(slot)
-        self.handoff(rid, slot, intent["plan"]["policy"]["timeoutSeconds"])
+        self.handoff(rid, slot, intent["plan"]["policy"]["timeoutSeconds"], baseline=intent)
         challenge = secrets.token_hex(32)
         actual = self.receiver._actual(intent)
         proof = adapter.inspect(intent, challenge)
@@ -82,6 +86,7 @@ class ForwardFixture(ReceiverFixture):
              "BASELINE_ACCEPTANCE_REQUIRED")
         self.ledger.enroll_fixture(self.target, intent["artifact"], verified_baseline=True, baseline=intent,
                                    activation=actual, baseline_authorization=authority)
+        return intent
 
     def upgrade(self, generation, *, lose_ack=False):
         intent, adapter = self.candidate(generation, lose_ack=lose_ack)

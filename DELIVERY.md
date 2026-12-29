@@ -73,19 +73,24 @@ PY
 )
 ```
 
-The local supervisor enrolls a synthetic running baseline once, then hands
-off twice to newly reviewed receiver module sets in native slots. Each set
+The local supervisor enrolls a synthetic running baseline once. That worker
+checks its original enrollment authorization, accepted activation, launch
+origin and selected slot before creating a separate application target in
+the same ledger. It starts an initial page, delivers two new packages, changes
+the second package's HTTP cache policy, restarts the same bytes and restores
+the first delivered package. Loopback reads check the body and Cache-Control.
+All five operations retain the original executor instance and slot.
+
+The separate maintenance exercise then hands off twice to newly reviewed
+receiver module sets in native slots. Each set
 contains the receiver entry point, product exercise, rules and bindings.
 The Python runtime, public libraries and supervisor stay fixed. The second
 handoff loses its acknowledgement after launch. Reopening the same SQLite
 ledger and replaying the reference must yield `readback-only`. Only fresh
 observation of that original process can resolve `observe-only`.
 
-The final worker checks its launch request, accepted generation, measured
-instance and selected slot before creating a separate application target in
-the same ledger. It starts an initial page, delivers two new packages, changes
-the second package's HTTP cache policy, restarts the same bytes and restores
-the first delivered package. Loopback reads check the body and Cache-Control.
+The application checkpoint stays fixed across both maintenance handoffs.
+For an upgraded worker the original launch request must be accepted.
 Expect three executor starts, six site starts, seven accepted requests and
 zero workers left. Each target has one current request. The other five are
 superseded. All seven report `not_configured` for Eval.

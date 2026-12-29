@@ -19,6 +19,7 @@ if "version" in rules:
     from protocol.deploy_protocol import digest, manifest
     spec = json.loads(files["executor.json"])
     target = json.loads(sys.argv[4])
+    baseline = json.loads(sys.argv[6]) if len(sys.argv) == 7 else None
     actual = dict(schema="deploy-activation@1", target=target["target"], manifestDigest=manifest(target),
                   environment=target["environment"], kind="executor", generation=int(sys.argv[5]),
                   version=rules["version"], tree=rules["tree"],
@@ -38,7 +39,8 @@ for line in sys.stdin:
             print(json.dumps(dict(question, activation=actual)), flush=True)
             continue
         if question == {"exerciseProducts": True}:
-            print(json.dumps(exercise_products(Path(sys.argv[3]), target, actual, sys.argv[1])), flush=True)
+            print(json.dumps(exercise_products(Path(sys.argv[3]), target, actual, sys.argv[1],
+                                               baseline=baseline)), flush=True)
             continue
     if "diagnostics" in question:
         question.pop("diagnostics")
