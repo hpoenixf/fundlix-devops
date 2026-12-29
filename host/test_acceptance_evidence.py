@@ -13,18 +13,7 @@ from protocol.acceptance_evidence import (
     inspect_independent_evidence, independent_progress, synthetic_acceptance_receipt_check,
 )
 from protocol.deploy_protocol import Block, Ledger, canonical, digest, manifest
-from demo.local_delivery import VERIFY, node
-
-SIGN = """
-const fs=require('node:fs'), c=require('node:crypto');
-const {message,wrongSigner}=JSON.parse(fs.readFileSync(0,'utf8'));
-const enrolled=c.generateKeyPairSync('ed25519');
-const signer=wrongSigner?c.generateKeyPairSync('ed25519'):enrolled;
-process.stdout.write(JSON.stringify({
-  publicKey:enrolled.publicKey.export({type:'spki',format:'pem'}),
-  signature:c.sign(null,Buffer.from(message),signer.privateKey).toString('base64')
-}));
-"""
+from demo.local_delivery import KEYPAIR, SIGN_WITH, VERIFY, node
 
 
 def h(label):
@@ -39,19 +28,22 @@ def fixture_artifact(mark):
 class IndependentProducer:
     """Test-only independent frozen fixture; no DevOps calls or model execution."""
 
-    def __init__(self, wanted, scenario="passing"):
-        self.plan = {
+    @staticmethod
+    def casebook():
+        return {"slots": [{"case": "q" + str(i), "rubric": h("rubric" + str(i))} for i in range(3)],
+                "minimumQualified": 2, "requestCap": 8}
+
+    def __init__(self, wanted, scenario="passing", *, plan=None, scope=None, keys=None):
+        self.plan = copy.deepcopy(plan) if plan is not None else {
             "candidate": {"revision": wanted["revision"], "tree": "c" * 40,
                           "artifactSha256": wanted["digest"]["value"]},
-            "environment": "stage", "activationSha256": h("activation"),
-            "slots": [{"case": "q" + str(i), "rubric": h("rubric" + str(i))} for i in range(3)],
-            "minimumQualified": 2, "requestCap": 8,
+            "environment": "stage", "activationSha256": h("activation"), **self.casebook(),
         }
         self.rows = [{"case": slot["case"], "rubric": slot["rubric"], "attempt": h("attempt" + str(i)),
                       "answer": h("answer" + str(i)), "usage": h("usage" + str(i)),
                       "score": "pass" if i < 2 else "fail", "runtime": True, "flow": True}
                      for i, slot in enumerate(self.plan["slots"])]
-        self.ledger = {"beforeSent": 3, "priorUnknown": 1, "afterSent": 6, "complete": True}
+        self.ledger = {"beforeSent": 3, "priorUnknown": 1, "afterSent": 3 + len(self.rows), "complete": True}
         if scenario == "missing-slot":
             self.rows.pop()
         elif scenario == "duplicate-slot":
@@ -72,18 +64,21 @@ class IndependentProducer:
             self.ledger["priorUnknown"] = 3
         original = {"namespace": "synthetic-fixture", "issuer": {"id": "fixture-issuer", "keyId": "key-a"},
                     "plan": self.plan, "rows": self.rows, "ledger": self.ledger, "observedAt": 120}
+        if scope is not None:
+            original.update(scope=scope, observedAt=150)
         # Independently frozen original inputs; do not derive expected hashes
         # or key identity from the received envelope.
-        self.expected = self.binding(original)
+        self.expected = IndependentVerifier.binding(original)
         actual = copy.deepcopy(original)
+        observed = actual.get("scope", actual["plan"])
         if scenario == "wrong-candidate":
-            actual["plan"]["candidate"]["revision"] = "d" * 40
+            observed["candidate"]["revision"] = "d" * 40
         elif scenario == "wrong-plan":
             actual["plan"]["slots"][0]["rubric"] = h("different rubric")
         elif scenario == "wrong-environment":
-            actual["plan"]["environment"] = "production"
+            observed["environment"] = "production"
         elif scenario == "wrong-activation":
-            actual["plan"]["activationSha256"] = h("different activation")
+            observed["activationSha256"] = h("different activation")
         elif scenario == "changed-original":
             actual["rows"][0]["answer"] = h("changed answer")
         elif scenario == "changed-result":
@@ -92,21 +87,39 @@ class IndependentProducer:
             actual["rows"][0]["usage"] = h("changed usage")
         elif scenario == "changed-ledger":
             actual["ledger"]["priorUnknown"] += 1
-        signed = node(SIGN, {"message": canonical(actual), "wrongSigner": scenario == "wrong-signer"})
-        self.public_key = signed["publicKey"]
-        self.raw = canonical({"statement": actual, "signature": signed["signature"]}).encode("ascii")
-        self.productions, self.verifications = 1, 0
+        enrolled = keys or node(KEYPAIR, {})
+        signer = node(KEYPAIR, {}) if scenario == "wrong-signer" else enrolled
+        signature = node(SIGN_WITH, {"message": canonical(actual), "privateKey": signer["privateKey"]})
+        self.raw = canonical({"statement": actual, "signature": signature}).encode("ascii")
+        self.productions = 1
+        self.verify = IndependentVerifier(enrolled["publicKey"], self.expected)
+
+    @property
+    def verifications(self):
+        return self.verify.verifications
+
+
+class IndependentVerifier:
+    """Reopen with just the independently retained public trust and original bindings."""
+
+    def __init__(self, public_key, expected):
+        self.public_key = public_key
+        self.expected = copy.deepcopy(expected)
+        self.verifications = 0
 
     @staticmethod
     def binding(statement):
         plan = statement["plan"]
+        # Legacy fixtures include their known activation in the plan. A live
+        # child gets a new identity after the casebook has already been frozen.
+        scope = statement.get("scope", plan)
         return {"namespace": statement["namespace"], "issuer": statement["issuer"],
-                "candidate": plan["candidate"], "environment": plan["environment"],
-                "activationSha256": plan["activationSha256"], "planSha256": digest(plan),
+                "candidate": scope["candidate"], "environment": scope["environment"],
+                "activationSha256": scope["activationSha256"], "planSha256": digest(plan),
                 "rowsSha256": digest(statement["rows"]), "ledgerSha256": digest(statement["ledger"]),
                 "statementSha256": digest(statement)}
 
-    def verify(self, raw):
+    def __call__(self, raw):
         """An external read-only verifier, constructed with its own trust."""
         self.verifications += 1
         record = json.loads(raw)

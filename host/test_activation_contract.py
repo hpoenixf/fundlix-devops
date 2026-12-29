@@ -3,16 +3,16 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-import secrets
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from host.delivery import Delivery, reference, request_id, binding
-from host.test_acceptance_evidence import SIGN, IndependentProducer
-from demo.local_delivery import Fixture, node
-from protocol.deploy_protocol import Block, Ledger, canonical, digest, manifest, need
+from host.delivery import Delivery, reference, request_id
+from host.test_acceptance_evidence import IndependentProducer, IndependentVerifier
+from demo.local_delivery import Fixture, KEYPAIR, node
+from protocol.deploy_protocol import Block, Ledger, canonical, digest
 from protocol.activation_contract import evaluate
+from protocol.acceptance_evidence import registered_evidence_reader
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -311,40 +311,115 @@ class ActivationTests(unittest.TestCase):
         self.assertIsNone(op.db.lookup(request_id(wanted)))
         self.assertEqual((op.starts, op.installs), (1, 1))
 
-    def test_denominator_and_binding_mismatch(self):
+    def launch_with_casebook(self, plan, expected_total):
         op = self.op
-        wanted = op.candidate(51, op.checkpoint())
-        op.launch(wanted)
-        actual = op.read_actual(binding(wanted, secrets.token_hex(32)))["activation"]
-        # Synthetic signed #33 reader: sign a valid statement bound to actual identity,
-        # but deliberately only one result; independent plan requires 30.
-        producer = IndependentProducer(wanted["artifact"])
-        statement = json.loads(producer.raw)["statement"]
-        statement["plan"].update(candidate=dict(revision=wanted["artifact"]["revision"], tree=wanted["plan"]["tree"],
-                     artifactSha256=wanted["artifact"]["digest"]["value"]), environment=actual["environment"],
-                     activationSha256=digest(actual))
-        statement["plan"]["slots"] = statement["plan"]["slots"][:1]
-        statement["plan"]["minimumQualified"] = 1
-        statement["rows"] = statement["rows"][:1]
-        statement["ledger"]["afterSent"] = statement["ledger"]["beforeSent"] + 1
-        producer.expected = producer.binding(statement)
-        signed = node(SIGN, {"message": canonical(statement), "wrongSigner": False})
-        producer.public_key = signed["publicKey"]
-        producer.raw = canonical(dict(statement=statement, signature=signed["signature"])).encode()
-        policy = dict(op.settings, evaluation=dict(mode="required", location="local", providerRef="fixture-eval",
-                      expectedTotal=30, planSha256=producer.expected["planSha256"]))
-        wanted["plan"]["policy"] = policy
-        reg = dict(schema="deploy-independent-evidence-trust@1", requestId=request_id(wanted),
-                   manifestDigest=wanted["manifestDigest"], artifact=wanted["artifact"], binding=producer.expected,
-                   envelopeSha256=hashlib.sha256(producer.raw).hexdigest(), validFrom=110, validUntil=200)
-        reader = lambda _: (producer.raw, reg, producer.verify)
+        settings = dict(op.settings, evaluation=dict(
+            mode="required", location="external", providerRef="fixture-eval",
+            expectedTotal=expected_total, planSha256=digest(plan)))
+        wanted = op.candidate(51, op.checkpoint(), settings=settings)
+        self.assertEqual(op.launch(wanted)["phase"], "installed")
+        actual = op.receiver._actual(wanted)
+        scope = dict(candidate=dict(revision=actual["artifact"]["revision"], tree=actual["tree"],
+                                    artifactSha256=actual["artifact"]["digest"]["value"]),
+                     environment=actual["environment"], activationSha256=digest(actual))
+        return wanted, actual, scope
+
+    @staticmethod
+    def registration(wanted, producer):
+        return dict(schema="deploy-independent-evidence-trust@1", requestId=request_id(wanted),
+                    manifestDigest=wanted["manifestDigest"], artifact=wanted["artifact"],
+                    binding=producer.expected, envelopeSha256=hashlib.sha256(producer.raw).hexdigest(),
+                    validFrom=110, validUntil=200)
+
+    def test_denominator_and_binding_mismatch(self):
+        plan = IndependentProducer.casebook()
+        plan.update(slots=plan["slots"][:1], minimumQualified=1)
+        wanted, actual, scope = self.launch_with_casebook(plan, 30)
+        producer = IndependentProducer(wanted["artifact"], plan=plan, scope=scope)
+        reader = lambda _: (producer.raw, self.registration(wanted, producer), producer.verify)
         self.assertEqual(evaluate(wanted, actual, now=150, source=reader)["state"], "unknown")
-        policy["evaluation"]["expectedTotal"] = 1
-        only_synthetic = evaluate(wanted, actual, now=150, source=reader)
+        # A separate unit-level control changes only the denominator, never the approved request.
+        control = copy.deepcopy(wanted)
+        control["plan"]["policy"]["evaluation"]["expectedTotal"] = 1
+        only_synthetic = evaluate(control, actual, now=150, source=reader)
         self.assertEqual(only_synthetic["state"], "unverified")
         self.assertFalse(only_synthetic["releaseEligible"])
-        self.assertEqual(evaluate(wanted, dict(actual, generation=99), now=150, source=reader)["state"], "unknown")
-        self.assertEqual(evaluate(wanted, actual, now=201, source=reader)["state"], "unknown")
+        self.assertEqual(evaluate(control, dict(actual, generation=99), now=150, source=reader)["state"], "unknown")
+        self.assertEqual(evaluate(control, actual, now=201, source=reader)["state"], "unknown")
+
+    def test_frozen_external_evidence_survives_receiver_restart_without_redispatch(self):
+        op = self.op
+        keys = node(KEYPAIR, {})
+        plan = IndependentProducer.casebook()
+        plan["slots"] = plan["slots"][:2]
+        for slot in plan["slots"]:
+            slot["questionSha256"] = digest(["frozen question", slot["case"]])
+        wanted, actual, scope = self.launch_with_casebook(plan, len(plan["slots"]))
+        rid = request_id(wanted)
+        producer = IndependentProducer(wanted["artifact"], plan=plan, scope=scope, keys=keys)
+        original = self.registration(wanted, producer)
+        # The installation retains the original registration pin, public key
+        # and score/budget provenance separately from the replaceable transport.
+        trust = op.root / "trusted.json"
+        trust.write_text(canonical(dict(pin=digest(original), publicKey=keys["publicKey"],
+                                        binding=producer.expected, rows=producer.rows, ledger=producer.ledger)))
+        trust.chmod(0o400)
+        envelope = producer.raw
+        replacement = IndependentProducer(wanted["artifact"], "threshold", plan=plan, scope=scope, keys=keys)
+        changed = (replacement.raw, self.registration(wanted, replacement))
+        self.assertFalse(replacement.verify(replacement.raw)["policySatisfied"])
+        del keys, producer, replacement
+
+        transport = Mock(return_value=(envelope, original))
+
+        def reader():
+            retained = json.loads(trust.read_text())
+            expected = retained["binding"]
+            self.assertEqual(digest(retained["rows"]), expected["rowsSha256"])
+            self.assertEqual(digest(retained["ledger"]), expected["ledgerSha256"])
+            verifier = IndependentVerifier(retained["publicKey"], expected)
+            return registered_evidence_reader("fixture-eval", retained["pin"], read=transport, verify=verifier)
+
+        def collect():
+            self.assertEqual(op.receiver.collect(rid, op)["phase"], "observe-only")
+            status = op.receiver.status(rid)
+            self.assertEqual(status["providerExecution"], "unverified")
+            self.assertFalse(status["releaseEligible"] or op.checkpoint()["accepted"])
+            self.assertEqual(status["measuredStages"]["execution"]["calls"], 1)
+            observation = status["latestObservation"]
+            self.assertEqual(observation["checks"], {"health": "pass"})
+            self.assertEqual(observation["activation"], actual)
+            return observation["evaluation"]
+
+        with patch.object(IndependentProducer, "__init__", side_effect=AssertionError("no runner")) as dispatch:
+            op.receiver.evidence_reader = reader()
+            with self.assertRaisesRegex(Block, "EVIDENCE_SOURCE_CHANGED"):
+                op.receiver.evidence_reader("other")
+            transport.assert_not_called()
+            first = collect()
+            self.assertEqual(first, dict(state="unverified", observedAt=150, releaseEligible=False,
+                                         evidenceSha256=original["envelopeSha256"]))
+            # Even a trusted observer cannot promote this synthetic result.
+            row = dict(receiptId="synthetic", requestId=rid, manifestDigest=wanted["manifestDigest"],
+                       artifact=wanted["artifact"], phase="accepted", outcome="checks-passed",
+                       checks={"health": "pass"}, activation=actual, evaluation=first)
+            with self.assertRaisesRegex(Block, "INDEPENDENT_ACCEPTANCE_UNPROVEN"):
+                op.db.observe(op.target, row, receipt_check=lambda *_: True)
+            op.db.close()
+            op.db = Ledger(op.root / "ledger.sqlite3")
+            op.receiver = Delivery(op.db, op.target, op.authorize, clock=lambda: 151,
+                                   activation_reader=op.read_actual, evidence_reader=reader())
+            self.assertEqual(op.db.original(op.target, rid)["intent"], wanted)
+            self.assertEqual(op.receiver.receive(reference(wanted), wanted, op)["disposition"], "readback-only")
+            self.assertEqual(transport.call_count, 1)
+            self.assertEqual(collect(), first)
+            for bad in (changed, (envelope, dict(original, validUntil=300)), (changed[0], original)):
+                transport.return_value = bad
+                self.assertEqual(collect()["state"], "unknown")
+            transport.return_value = (envelope, original)
+            self.assertEqual(collect(), first)
+            self.assertEqual((op.starts, op.installs), (2, 2))
+            dispatch.assert_not_called()
 
 
 if __name__ == "__main__":
