@@ -2,9 +2,7 @@
 
 ## Cold local install: no Eval, no GitHub account
 
-The current source candidate can be extracted from a standard immutable
-source archive and use the existing CLI without a Git working copy, npm,
-Docker, private repository, external DB, provider, or user-supplied key.
+The [published RC3 source archive](https://github.com/hpoenixf/fundlix-devops/releases/tag/v0.2.0-rc.3) or a separately reviewed later source archive can use the existing CLI without a Git working copy, npm, Docker, private repository, external DB, provider, or user-supplied key.
 The example **creates an isolated synthetic target**, not a real host
 installation. See [source archive provenance](RELEASE.md#source-archive-candidate).
 Use a non-root POSIX account with Python 3.12+ (including its standard SQLite
@@ -45,7 +43,9 @@ reproducible below; it is not a dependency of this no-Eval local scenario.
 
 ## Two forward upgrades in one cold installation
 
-After the same [archive verification](RELEASE.md#source-archive-candidate),
+The ordering described in this section reflects [post-RC3 #54](https://github.com/hpoenixf/fundlix-devops/pull/54), not the published RC3 archive. RC3 performed its two synthetic executor upgrades before the application exercise. Both are source-only demonstrations; neither proves live Stage enrollment or upgrades.
+
+After the same [archive verification](RELEASE.md#source-archive-candidate) of the separately reviewed #54 revision or a later independently reviewed revision,
 run this separate exercise in a fresh directory. The only external runtime
 used by Python is Node for disposable signatures. No Git credentials, Eval
 service, npm install, network beyond loopback or existing ledger is needed.
@@ -201,19 +201,13 @@ budget cases with the existing host test discovery command in [RELEASE.md](RELEA
 
 ## First run
 
-Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/usr/bin/git`, private temporary storage and IPv4 loopback. Use an audited checkout. The exercise runs offline after cloning. It installs only its own synthetic npm package in a disposable directory.
+Use a normal Linux account with Python 3.12+, Node 24 with npm, tar, Git at `/usr/bin/git`, private temporary storage and IPv4 loopback. Use the [verified RC3 source archive](RELEASE.md#source-archive-candidate), or an independently reviewed checkout of a later immutable revision. From the `fundlix-devops/` directory, the exercise runs offline and installs only its own synthetic npm package in a disposable directory.
 
 ```sh
-git clone https://github.com/hpoenixf/fundlix-devops.git
-cd fundlix-devops
-# For the open candidate, compare FETCH_HEAD to the reviewed SHA on PR #21.
-git fetch origin pull/21/head
-git rev-parse FETCH_HEAD
-git switch --detach FETCH_HEAD
 python3 -I -B demo/upgrade.py
 ```
 
-After merge, use the reviewed release revision in place of the PR ref. Expect nine JSON receipts, nine original notifications, three executor starts including enrollment and `productionQualification: false`. The test queue is a local Git branch. An in-memory API records Issue comments. All processes stop and the temporary directory is removed on exit.
+The original RC2 integration [PR #21](https://github.com/hpoenixf/fundlix-devops/pull/21) is historical, not an installation pin. Expect nine JSON receipts, nine original notifications, three executor starts including enrollment and `productionQualification: false`. The test queue is a local Git branch. An in-memory API records Issue comments. All processes stop and the temporary directory is removed on exit.
 
 | Result in order | What to inspect |
 | --- | --- |
