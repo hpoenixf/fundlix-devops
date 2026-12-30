@@ -70,6 +70,33 @@ class SavedUsage(unittest.TestCase):
         self.assertEqual(by_id[self.web["requestId"]]["recordedUsage"], self.web["measuredTotal"])
         self.assertFalse(any("Micros" in key for key in result))
 
+    def test_over_budget_must_match_the_recorded_amount_and_threshold(self):
+        # When a bill is recorded (including zero), it supersedes the estimate.
+        # Equality with the threshold is not an overrun.
+        cases = (
+            (2, None, 1, False, False),
+            (2, None, 1, True, True),
+            (2, None, 2, False, True),
+            (2, None, 2, True, False),
+            (2, 0, 1, False, True),
+            (2, 0, 1, True, False),
+            (2, 3, 2, False, False),
+            (2, 3, 2, True, True),
+            (2, 3, 3, False, True),
+            (2, 3, 3, True, False),
+        )
+        for estimate, bill, budget, flag, valid in cases:
+            with self.subTest(estimate=estimate, bill=bill, budget=budget, flag=flag):
+                changed = dict(self.receiver, measuredTotal=dict(
+                    self.receiver["measuredTotal"], estimatedMicros=estimate,
+                    billedMicros=bill, budgetMicros=budget, overBudget=flag))
+                if not valid:
+                    with self.assertRaisesRegex(Block, "USAGE_INPUT_INVALID"):
+                        summarize([changed])
+                else:
+                    result = summarize([changed])
+                    self.assertIs(result["requests"][0]["recordedUsage"]["overBudget"], flag)
+
     def test_any_conflicting_original_is_reported_even_when_totals_agree(self):
         for field in ("artifactSha256", "policySha256", "selectedArtifactSha256"):
             with self.subTest(field=field), self.assertRaisesRegex(Conflict, self.web["requestId"]):
@@ -108,6 +135,12 @@ class SavedUsage(unittest.TestCase):
             conflict = read(a, b)
             self.assertEqual((conflict.returncode, conflict.stdout), (2, b""))
             self.assertEqual(conflict.stderr.decode().strip(), "USAGE_CONFLICT " + self.web["requestId"])
+            changed = dict(self.receiver, measuredTotal=dict(
+                self.receiver["measuredTotal"], budgetMicros=1, overBudget=False))
+            b.write_text(json.dumps(changed))
+            failed = read(b)
+            self.assertEqual((failed.returncode, failed.stdout, failed.stderr),
+                             (2, b"", b"USAGE_INPUT_INVALID\n"))
             for bad in ("{}", "PRIVATE-TEST", '{"x":1,"x":2}', "a"*8193):
                 b.write_text(bad)
                 failed = read(a, b)

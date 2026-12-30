@@ -78,6 +78,9 @@ def validated(row):
              and (total["billedMicros"] is None or amount(total["billedMicros"]))
              and type(total["overBudget"]) is bool
              and total["elapsedMs"] == sum(s["elapsedMs"] for s in stages.values()), INVALID)
+        # A recorded final bill, including zero, takes precedence over an estimate.
+        cost = total["estimatedMicros"] if total["billedMicros"] is None else total["billedMicros"]
+        need(total["overBudget"] is (cost > total["budgetMicros"]), INVALID)
     else:
         need(total is None, INVALID)
     return dict(requestId=row["requestId"], kind=row["kind"], policySha256=row["policySha256"],

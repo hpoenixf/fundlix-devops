@@ -1,9 +1,22 @@
 ---
 name: fundlix-devops
-description: Reuse an authorized project's existing pull-based deployment receiver. Identify the source, target and acceptance requirement; trace the original request to host evidence without sending credentials or treating an offline fixture as a deployment.
+description: Reuse an authorized project's existing delivery path for exactly one requested operation. Identify the source, operation, target and required evidence; trace the original result without sending credentials or treating an offline fixture as a real deployment or release.
 ---
 
-# Reuse a deployment path
+# Choose one delivery operation
+
+Start with the action the user actually requested. See [choose one operation per Issue](GITHUB.md#choose-one-operation-per-issue) for the existing operation and evidence distinctions:
+
+- Evaluate: an independent evaluation result; no deployment or publication implied.
+- Deploy: the observed application activation and its required checks; no evaluation or publication is implicitly dispatched.
+- Publish or release: the product's own publication result and explicitly required prior evidence; no implicit deployment, evaluation or executor upgrade. A publication-only checkout can be independent of a deployed application.
+- Roll back: a separately requested return to the exact previous accepted generation.
+- Upgrade executor: a separate maintenance action, not a prerequisite for ordinary product releases.
+- Status or troubleshooting: read the original request and evidence; an unknown result is not permission to submit it again.
+
+Composition is optional. One requested operation does not authorize another. Use the steps below only where they apply to the chosen operation; deployment-specific installation and running-identity steps are not prerequisites for a standalone evaluate or publish request.
+
+Evaluation location and policy are independent. No configured Eval is `not_configured`; off with a configured provider is `not_requested`. Neither means PASS, and required with no Eval is invalid. Advisory evidence may remain pending, unknown or failed without replacing technical acceptance; a required check cannot pass without independently verified evidence. A synthetic passing result does not qualify a real release. See [the protocol](protocol/PROTOCOL.md#a-integration-candidate-stable-target-exact-intent-actual-activation) and [acceptance evidence](protocol/ACCEPTANCE-EVIDENCE.md).
 
 Use [the delivery guide](DELIVERY.md) for enrollment, normal upgrades, configuration and recovery. For an offline walkthrough run `python3 -I -B demo/upgrade.py`. Use `--reference` for policy bounds and installed interfaces. Keep live work on the authorized receiver.
 
