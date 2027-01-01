@@ -8,6 +8,12 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 [Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
 
+**中文速读 · 新版本上线后，怎么确认用户看到的就是这一版？**
+
+下面的第一个示例会在本机启动一个临时网站，先展示 A 版，换成 B 版，再回退到 A 版。每一步都会发起 HTTP 请求，核对网站实际返回的内容。你可以对照本地记录，看看每次切换是否生效。
+
+请用普通用户账号，在 POSIX 系统上准备 Python 3.12 及以上版本和 Node，使用已独立核验的源码归档或审查过的源码。这个演练无需真实凭据，也不会部署到生产服务器。当前提供的是候选源码，演练结果只说明本机的运行情况。
+
 ## Try the no-Eval local source candidate
 
 From an independently verified [source archive](RELEASE.md#source-archive-candidate)
