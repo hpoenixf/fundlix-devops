@@ -32,9 +32,13 @@ You may use the same delivery engine without Eval. Configured-off (`not_requeste
 
 ## A cold local first step / 先在本机体验
 
-No GitHub account, real credential, paid service, npm installation, or Eval is needed for the existing **synthetic** static A/B/rollback loop. Use an ordinary non-root POSIX account with Python 3.12+, its SQLite module, a validated Node runtime, writable private temporary storage, and loopback access. The [source archive and trusted digest](RELEASE.md#source-archive-candidate) are checked before extraction. Run the existing documented [cold local example](DELIVERY.md#cold-local-install-no-eval-no-github-account); it reads A, B and A back over HTTP, then exits without leaving workers alive. [Reopen the original request](DELIVERY.md#read-an-existing-request) to inspect it without deploying again.
+The [cold local example](DELIVERY.md#cold-local-install-no-eval-no-github-account) uses a non-root POSIX account, Python 3.12+ with SQLite, Node 24, private temporary storage and IPv4 loopback. Start from [verified source](RELEASE.md#source-archive-candidate). No GitHub account, credentials, npm, paid service or Eval is required.
 
-For the existing npm qualification, read [its adapter guide and offline test](artifacts/adapters/npm-tool/README.md) and use its published runtime prerequisites. The integrated [delivery exercise](DELIVERY.md) includes both adapters and synthetic failure/recovery examples; this is optional for the first reading session. Nothing in these exercises installs a live target, grants a new permission, or proves a real deployment.
+- **Single page.** The cold example serves A, B and A again over loopback HTTP. After shutdown, repeat only the final readback command on the saved state. B should show [`accepted` and `superseded`](DELIVERY.md#a-successful-read-does-not-establish-current-acceptance). It passed before rollback. See the [rollback and wrong-response tests](artifacts/adapters/static-web/README.md#offline-regression).
+- **Site with CSS and JavaScript.** Use the optional [`--bundle` exercise](artifacts/adapters/static-web/README.md#planned-receiver-for-an-enrolled-bundle) with the [full exercise prerequisites](DELIVERY.md#first-run). A and B share the same HTML. The asset checks catch [missing or stale files](host/test_planned_bundle.py). A browser check is still separate.
+- **CLI.** For the optional [offline qualification](artifacts/adapters/npm-tool/README.md), use a fresh private slot, Node 24+, npm and POSIX tar. The [checker](artifacts/adapters/npm-tool/check.mjs) looks for npm beside the Node executable or in `/usr/bin` or `/bin`. A pass produces `qualification.json`. See [failed checks](artifacts/adapters/npm-tool/README.md#if-an-inactive-check-fails) and [reopen the original receipt](artifacts/adapters/npm-tool/REHEARSAL.md) without another install.
+
+All three examples use synthetic inputs. Live acceptance requires your own target and observer.
 
 ## Move from reading to your own target / 接入真实环境
 
