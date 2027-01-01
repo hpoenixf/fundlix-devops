@@ -6,7 +6,7 @@ Give an AI agent your repository, an authorized deployment target, and an accept
 
 > The public receiver components have been exercised together with a local Git queue, an offline npm install and an in-memory Issue API. This is not a live host qualification.
 
-[Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/)
+[Developer docs](https://fundlix.net/developers/devops/) · [开发者文档](https://fundlix.net/zh-CN/developers/devops/) · [Five-minute adapter selection / 外部项目接入速查](INTEGRATION.md)
 
 **中文速读 · 新版本上线后，怎么确认用户看到的就是这一版？**
 
@@ -33,7 +33,7 @@ with `python3 -I -B demo/upgrade.py --local-forward`.
 To replace the outer supervisor on the next run of the same unit, try the
 [signed code-only capsule exercise](DELIVERY.md#signed-supervisor-capsules)
 with `python3 -I -B demo/capsule.py`.
-This is a source candidate, not a published release or a production installer.
+The [v0.2.0-rc.3 source-only prerelease](https://github.com/hpoenixf/fundlix-devops/releases/tag/v0.2.0-rc.3) is published; it is not a production installer or evidence of real host qualification. Later reviewed source changes are not in that archive.
 
 ## Try the complete delivery flow
 
