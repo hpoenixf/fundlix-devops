@@ -12,11 +12,14 @@ only an in-memory fixture signing key. No real issuer or capacity/charge
 authority is enrolled.
 
 After independently verifying the exact reviewed archive checksum and
-extracting it into a new private location, from its `fundlix-devops/`
-directory:
+extracting it into a new private location, run the following from its
+`fundlix-devops/` directory. Use the physical path to the new temporary
+directory for readback. On macOS, `mktemp` can return a path through
+`/var`, a symlink that the protected reader rejects.
 
 ```sh
 work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
 python3 -I -B demo/upgrade.py --local-no-eval --save-state "$work/state" > "$work/report.json"
 target=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["targetId"])' "$work/report.json")
 rid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["forwardRequestId"])' "$work/report.json")
@@ -54,6 +57,7 @@ service, npm install, network beyond loopback or existing ledger is needed.
 (
   set -eu
   work=$(mktemp -d)
+  work=$(cd "$work" && pwd -P)
   python3 -I -B demo/upgrade.py --local-forward --save-state "$work/state" > "$work/report.json"
   python3 -I -B - "$work" <<'PY'
 import json, pathlib, subprocess, sys
@@ -224,6 +228,7 @@ The first command after `mktemp` runs the exercise once. It requires a **new** o
 
 ```sh
 work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
 python3 -I -B demo/upgrade.py --save-state "$work/state" > "$work/report.json"
 rid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipts"][-2]["requestId"])' "$work/report.json")
 python3 -I -B host/readback.py --state "$work/state/fixture-web" --request "$rid"
